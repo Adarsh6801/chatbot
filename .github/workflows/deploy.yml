@@ -100,6 +100,7 @@ jobs:
             git checkout "$BRANCH"
             git reset --hard "origin/$BRANCH"
             docker compose -f docker-compose.prod.yml up -d --build --remove-orphans
+            docker compose -f docker-compose.prod.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile || docker compose -f docker-compose.prod.yml restart caddy
             HEALTHY=0
             for i in \$(seq 1 25); do
               if docker compose -f docker-compose.prod.yml exec -T api python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" >/dev/null 2>&1; then
