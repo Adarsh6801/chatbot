@@ -107,6 +107,9 @@ services:
       SLACK_SUPPORT_CHANNEL: ${SLACK_SUPPORT_CHANNEL:-#sloty-support}
       SLACK_EVENTS_CHANNEL: ${SLACK_EVENTS_CHANNEL:-#sloty-events}
       SLACK_DEPLOY_CHANNEL: ${SLACK_DEPLOY_CHANNEL:-#sloty-deploy}
+      TEST_ACCOUNT_EMAIL: ${TEST_ACCOUNT_EMAIL:-}
+      TEST_ACCOUNT_PASSWORD: ${TEST_ACCOUNT_PASSWORD:-}
+      TEST_ACCOUNT_NAME: ${TEST_ACCOUNT_NAME:-Test Reviewer}
     volumes:
       - api_data:/app/data
     depends_on:

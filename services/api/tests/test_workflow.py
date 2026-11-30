@@ -574,3 +574,24 @@ def test_admin_pages_and_public_faqs_terms_privacy(client, owner, monkeypatch):
         actions = [e.action for e in db.query(AdminAudit).all()]
         for expected in ('site_page.updated', 'faq.created', 'faq.updated', 'faq.deleted'):
             assert expected in actions
+
+
+def test_seeded_test_account_can_sign_in(client, monkeypatch):
+    from services.api.database import Session, User
+    from services.api.migrations import ensure_test_account
+
+    monkeypatch.setenv('TEST_ACCOUNT_EMAIL', 'Reviewer@Example.com')
+    monkeypatch.setenv('TEST_ACCOUNT_PASSWORD', 'ReviewPass1234!')
+    monkeypatch.setenv('TEST_ACCOUNT_NAME', 'Gateway Reviewer')
+    with Session() as db:
+        ensure_test_account(db)
+        db.commit()
+        user = db.query(User).filter_by(email='reviewer@example.com').first()
+        assert user is not None
+        assert user.name == 'Gateway Reviewer'
+        assert user.is_active == 1
+
+    res = client.post('/api/v1/auth/login', json={'email': 'reviewer@example.com', 'password': 'ReviewPass1234!'})
+    assert res.status_code == 200, res.text
+    assert res.json()['email'] == 'reviewer@example.com'
+

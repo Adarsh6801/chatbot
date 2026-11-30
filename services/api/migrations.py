@@ -1,6 +1,10 @@
 """Versioned initial schema and additive upgrades for local databases."""
+import logging
+import os
+import re
+from datetime import datetime, timedelta, timezone
 from sqlalchemy import inspect, text
-from .database import engine, Base, Session, Bot, AgentVersion, AppSetting, DocumentationCategory, DocumentationPage, now
+from .database import engine, Base, Session, Bot, AgentVersion, AppSetting, DocumentationCategory, DocumentationPage, User, now
 
 def migrate():
     lock_conn = None
@@ -98,7 +102,39 @@ def _run_migrations():
             if bot.published_config is None: bot.published_config = snapshot
             if bot.published and not db.query(AgentVersion).filter_by(bot_id=bot.id, kind='major').count():
                 db.add(AgentVersion(bot_id=bot.id, created_by=bot.user_id, major=1, minor=0, kind='major', snapshot=bot.published_config or snapshot))
+        ensure_test_account(db)
         db.commit()
+
+
+def ensure_test_account(db):
+    """Optionally seed/update a test login account for payment-gateway verification."""
+    email = os.getenv('TEST_ACCOUNT_EMAIL', '').strip().lower()
+    password = os.getenv('TEST_ACCOUNT_PASSWORD', '')
+    if not email or not password:
+        return
+    if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email) or not (10 <= len(password) <= 128):
+        logging.getLogger('agentforge').warning('Skipping TEST_ACCOUNT_* seed: invalid email or password length (10-128 chars required).')
+        return
+    from .plan_catalog import get_plan, get_plan_limits
+    from .security import password_hash, verify_password
+    name = (os.getenv('TEST_ACCOUNT_NAME', 'Test Reviewer').strip() or 'Test Reviewer')[:80]
+    user = db.query(User).filter_by(email=email).first()
+    if user:
+        user.is_active = 1
+        if not verify_password(password, user.password):
+            user.password = password_hash(password)
+        return
+    free_enabled = get_plan(db, 'free') is not None
+    free_started_at = now() if free_enabled else (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
+    tokens = get_plan_limits(db, 'free')['tokens'] if free_enabled else 0
+    db.add(User(
+        email=email,
+        name=name,
+        password=password_hash(password),
+        free_started_at=free_started_at,
+        free_trial_used=1,
+        subscription_tokens=tokens,
+    ))
 
 if __name__ == '__main__':
     migrate()

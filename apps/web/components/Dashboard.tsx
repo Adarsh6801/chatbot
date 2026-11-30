@@ -279,7 +279,7 @@ export default function Dashboard({ onAuthenticationChange }: { onAuthentication
         <Flame /> <span>Opening your workspace…</span>
       </div>
     );
-  if (!user) return <AuthGate />;
+  if (!user) return <AuthGate onAuthenticated={(authenticatedUser) => { setUser(authenticatedUser); onAuthenticationChange?.(true); }} />;
   const filtered = bots.filter((b) =>
     (b.name + " " + b.description).toLowerCase().includes(query.toLowerCase()),
   );
