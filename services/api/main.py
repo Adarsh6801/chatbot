@@ -907,14 +907,14 @@ def usage(db: DBSession = Depends(get_db), user=Depends(current_user)):
     selected_provider = get_payment_provider(db)
     user_has_subscription = bool(user.plan != 'free' and ((user.billing_provider == 'stripe' and user.stripe_customer_id and user.subscription_id) or (user.billing_provider == 'razorpay' and user.razorpay_subscription_id)))
     billing_provider = ('razorpay' if user.razorpay_subscription_id else 'stripe') if (user.razorpay_subscription_id or user.subscription_id) else selected_provider
-    from .billing import _public_plan
+    from .billing import _public_plans
     limits = get_plan_limits(db, user.plan)
     free_eligible = user.plan != 'free' or not user.free_started_at
     if user.plan == 'free' and user.free_started_at:
         try: free_eligible = (datetime.now(timezone.utc) - datetime.fromisoformat(user.free_started_at.replace('Z', '+00:00'))).days < 30
         except ValueError: free_eligible = True
     if user.plan == 'free' and not free_eligible: limits = {'bots':0,'documents':0,'tokens':0}
-    return {'plan': user.plan, 'display_plan': user.plan if free_eligible else 'none', 'limits': limits, 'plans': [_public_plan(p, selected_provider) for p in get_plan_catalog(db) if p.get('active', True)], 'bots': db.query(Bot).filter_by(user_id=user.id).count(), 'documents': db.query(Document).join(Bot).filter(Bot.user_id == user.id).count(), 'messages': db.query(Message).join(Bot).filter(Bot.user_id == user.id, Message.role == 'user', Message.created_at.startswith(month)).count(), 'billing_configured': payment_provider_status(db)[selected_provider]['configured'], 'has_subscription': user_has_subscription, 'has_pending_subscription': bool(user.razorpay_subscription_id or user.subscription_id), 'payment_provider': billing_provider, 'checkout_provider': selected_provider, 'subscription_tokens': user.subscription_tokens, 'topup_tokens': user.topup_tokens, 'free_started_at': user.free_started_at}
+    return {'plan': user.plan, 'display_plan': user.plan if free_eligible else 'none', 'limits': limits, 'plans': _public_plans(db, selected_provider), 'bots': db.query(Bot).filter_by(user_id=user.id).count(), 'documents': db.query(Document).join(Bot).filter(Bot.user_id == user.id).count(), 'messages': db.query(Message).join(Bot).filter(Bot.user_id == user.id, Message.role == 'user', Message.created_at.startswith(month)).count(), 'billing_configured': payment_provider_status(db)[selected_provider]['configured'], 'has_subscription': user_has_subscription, 'has_pending_subscription': bool(user.razorpay_subscription_id or user.subscription_id), 'payment_provider': billing_provider, 'checkout_provider': selected_provider, 'subscription_tokens': user.subscription_tokens, 'topup_tokens': user.topup_tokens, 'free_started_at': user.free_started_at}
 
 @app.get('/api/v1/account/token-usage')
 def token_usage(db: DBSession = Depends(get_db), user=Depends(current_user)):

@@ -21,7 +21,14 @@ router = APIRouter(prefix="/api/v1", tags=["billing"])
 @router.get('/billing/plans')
 def available_plans(db: Session = Depends(get_db)):
     provider = get_payment_provider(db)
-    return {'plans': [_public_plan(p, provider) for p in get_plan_catalog(db) if p.get('active', True)]}
+    return {'provider': provider, 'plans': _public_plans(db, provider)}
+
+def _public_plans(db, provider=None):
+    provider = provider or get_payment_provider(db)
+    items = [_public_plan(p, provider) for p in get_plan_catalog(db) if p.get('active', True)]
+    if any(p.get('slug') != 'free' and p.get('checkout_available') for p in items):
+        items = [p for p in items if p.get('slug') == 'free' or p.get('checkout_available')]
+    return items
 
 def _public_plan(plan, provider=None):
     fields = ('slug','name','active','bots','documents','messages','tokens','stripe_amount','stripe_currency','razorpay_amount','razorpay_currency')
@@ -392,6 +399,11 @@ def billing_status(body: BillingStatusInput, db: Session = Depends(get_db), user
         except httpx.HTTPError as exc:
             raise HTTPException(502, "Razorpay could not be reached. Please try again.") from exc
         if response.status_code >= 400:
+            if response.status_code in (400, 404) and user.plan == 'free':
+                # Switching Razorpay keys between test and live leaves old test sub_ IDs unresolvable; clear stale free-tier pending IDs so checkout can start fresh.
+                user.razorpay_subscription_id = None
+                db.commit()
+                return {'status': 'pending', 'plan': user.plan, 'provider': 'razorpay'}
             raise HTTPException(502, "Could not verify the Razorpay subscription yet.")
         subscription = response.json()
         status = subscription.get("status", "pending")
