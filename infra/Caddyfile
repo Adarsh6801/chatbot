@@ -9,7 +9,7 @@ www.{$WEB_DOMAIN} {
 {$WEB_DOMAIN} {
 	encode zstd gzip
 
-	@api path /api/* /widget.js /widget-preview/* /health /docs /openapi.json /redoc
+	@api path /api/* /widget.js /widget-preview/* /health /openapi.json /redoc
 	handle @api {
 		reverse_proxy api:8000 {
 			flush_interval -1
