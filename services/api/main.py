@@ -23,6 +23,7 @@ from .security import current_user, owned_bot, password_hash, verify_password, d
 from .ingestion import ingest, parse_file, eval_bot, MAX_BYTES
 from .rag import retrieve, rerank, generate, generate_stream, INJECTION
 from .providers import hybrid_search, export_trace, store_raw, store_widget_logo, read_widget_logo, read_site_logo, delete_widget_logo
+from .slack import notify_agent_created, notify_user_login, notify_user_registered
 from .workers import dispatch
 from sqlalchemy import text, update
 
@@ -251,6 +252,7 @@ def register(body: AuthInput, request: Request, response: Response, db: DBSessio
         db.rollback()
         raise HTTPException(409, 'An account already exists with this email.')
     set_session(response, db, user)
+    notify_user_registered(user_id=user.id, name=user.name, email=user.email, method='Email', plan=user.plan)
     return user_data(user)
 
 @app.post('/api/v1/auth/login')
@@ -260,6 +262,8 @@ def login(body: AuthInput, request: Request, response: Response, db: DBSession =
     if not user or not verify_password(body.password, user.password): raise HTTPException(401, 'Email or password is incorrect.')
     if not user.is_active: raise HTTPException(403, 'This account has been suspended. Contact support.')
     set_session(response, db, user)
+    is_admin = bool(os.getenv('ADMIN_USER_ID', '').strip() and user.id == os.getenv('ADMIN_USER_ID', '').strip())
+    notify_user_login(user_id=user.id, name=user.name, email=user.email, method='Email', plan=user.plan, is_admin=is_admin)
     return user_data(user)
 
 @app.post('/api/v1/auth/logout')
@@ -379,6 +383,7 @@ def create_bot(body: BotInput, db: DBSession = Depends(get_db), user=Depends(cur
     bot.published_config = bot_snapshot(bot)
     db.commit()
     record_bot_log(db,bot.id,'dashboard',None,{'event_type':'agent_created','severity':'info','title':'Agent created','details':{'name':bot.name}})
+    notify_agent_created(bot_id=bot.id, bot_name=bot.name, bot_slug=bot.slug, owner_name=user.name, owner_email=user.email, owner_plan=user.plan)
     return bot_data(bot, db)
 
 @app.get('/api/v1/bots/{bot_id}/identity-suggestions')

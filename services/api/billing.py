@@ -14,6 +14,7 @@ from .database import User, WebhookEvent, Payment, BillingAttempt, AppSetting, T
 from .payment_settings import get_payment_provider, payment_provider_status
 from .plan_catalog import get_plan, get_plan_catalog, provider_plan_slug, get_plan_limits
 from .security import current_user
+from .slack import notify_subscription_event
 
 router = APIRouter(prefix="/api/v1", tags=["billing"])
 
@@ -225,10 +226,20 @@ def checkout(body: CheckoutInput, db: Session = Depends(get_db), user: User = De
                 raise HTTPException(409, "Razorpay could not change this subscription with its current payment method. The existing subscription is unchanged.")
             updated = response.json()
             if updated.get("status") == "active" and updated.get("plan_id") == plan_id:
+                prev_plan = user.plan
                 user.plan = body.plan
                 user.subscription_tokens = int(selected_plan['tokens'])
                 user.billing_provider = "razorpay"
                 db.commit()
+                if prev_plan != body.plan:
+                    notify_subscription_event(
+                        event_kind="Subscription Updated",
+                        user_id=user.id,
+                        user_name=user.name,
+                        user_email=user.email,
+                        plan=body.plan,
+                        provider="Razorpay",
+                    )
                 return {"already_active": True, "plan": body.plan, "provider": "razorpay"}
             return {"url": updated.get("short_url"), "provider": "razorpay", "status": updated.get("status", "pending")}
     provider = get_payment_provider(db)
@@ -281,13 +292,29 @@ def billing_status(body: BillingStatusInput, db: Session = Depends(get_db), user
                 payment_id = 'stripe:topup-session:' + checkout_session_id
                 payment = db.get(Payment, payment_id)
                 tokens = int(metadata.get('tokens', 0) or 0)
+                newly_paid = False
                 if payment:
                     transitioned = db.query(Payment).filter(Payment.id == payment_id, Payment.status != 'paid').update({Payment.status:'paid'}, synchronize_session=False)
-                    if transitioned: db.query(User).filter(User.id == user.id).update({User.topup_tokens:User.topup_tokens + tokens}, synchronize_session=False)
+                    if transitioned:
+                        db.query(User).filter(User.id == user.id).update({User.topup_tokens:User.topup_tokens + tokens}, synchronize_session=False)
+                        newly_paid = True
                 else:
                     db.add(Payment(id=payment_id,user_id=user.id,provider='stripe',status='paid',plan='topup',kind='topup',tokens=tokens,amount=session.get('amount_total'),currency=session.get('currency'),created_at=now()))
                     db.query(User).filter(User.id == user.id).update({User.topup_tokens:User.topup_tokens + tokens}, synchronize_session=False)
+                    newly_paid = True
                 db.commit(); db.refresh(user)
+                if newly_paid:
+                    notify_subscription_event(
+                        event_kind="Token Top-up Purchased",
+                        user_id=user.id,
+                        user_name=user.name,
+                        user_email=user.email,
+                        plan=user.plan,
+                        provider="Stripe",
+                        amount=session.get("amount_total"),
+                        currency=session.get("currency"),
+                        extra={"Tokens": f"{tokens:,}"},
+                    )
                 return {'status':'paid','kind':'topup','topup_tokens':user.topup_tokens}
             metadata=session.get('metadata') or {}
             attempt_id=metadata.get('billing_attempt_id')
@@ -322,6 +349,8 @@ def billing_status(body: BillingStatusInput, db: Session = Depends(get_db), user
         plan = (session.get("metadata") or {}).get("plan") or (subscription.get("metadata") or {}).get("plan")
         if not get_plan(db, plan) or plan == 'free':
             return {"status": "pending", "plan": user.plan}
+        prev_plan = user.plan
+        prev_sub_id = user.subscription_id
         user.stripe_customer_id = session.get("customer")
         user.subscription_id = session.get("subscription")
         user.razorpay_subscription_id = None
@@ -335,11 +364,23 @@ def billing_status(body: BillingStatusInput, db: Session = Depends(get_db), user
         if attempt: attempt.status='succeeded';attempt.updated_at=now()
         payment_id = "stripe:checkout:" + checkout_session_id
         payment=db.get(Payment,payment_id)
+        was_paid = bool(payment and payment.status == 'paid')
         if not payment:
             db.add(Payment(id=payment_id, user_id=user.id, provider="stripe", status="paid", plan=plan,
                            kind='subscription',amount=session.get("amount_total"), currency=session.get("currency"), created_at=now()))
         else: payment.status='paid';payment.plan=plan
         db.commit()
+        if first_success and not was_paid and (prev_plan != plan or prev_sub_id != session.get("subscription")):
+            notify_subscription_event(
+                event_kind="Subscription Activated" if prev_plan == "free" else "Subscription Updated",
+                user_id=user.id,
+                user_name=user.name,
+                user_email=user.email,
+                plan=plan,
+                provider="Stripe",
+                amount=session.get("amount_total"),
+                currency=session.get("currency"),
+            )
         return {"status": "active", "plan": plan, "provider": "stripe"}
 
     if user.razorpay_subscription_id:
@@ -383,6 +424,7 @@ def billing_status(body: BillingStatusInput, db: Session = Depends(get_db), user
             notes = subscription.get("notes") or {}
             plan = plan or (notes.get("plan") if get_plan(db, notes.get('plan')) else None)
             if plan:
+                prev_plan = user.plan
                 provider_paid_count = int(subscription.get('paid_count') or 0)
                 # Razorpay status may be polled repeatedly. Refill only for the
                 # initial successful authorization/payment or a new paid cycle.
@@ -400,19 +442,48 @@ def billing_status(body: BillingStatusInput, db: Session = Depends(get_db), user
                     attempt.paid_count=max(attempt.paid_count, provider_paid_count)
                     attempt.updated_at=now()
                 payment=db.get(Payment,'razorpay:subscription:'+str(subscription.get('id') or user.razorpay_subscription_id))
+                was_paid = bool(payment and payment.status == 'paid')
                 if not payment: db.add(Payment(id='razorpay:subscription:'+str(subscription.get('id') or user.razorpay_subscription_id),user_id=user.id,provider='razorpay',status='paid',plan=plan,kind='subscription',created_at=now()))
                 else: payment.status='paid';payment.plan=plan
                 db.commit()
+                if prev_plan != plan or (first_success and not was_paid and prev_plan == 'free'):
+                    notify_subscription_event(
+                        event_kind="Subscription Activated" if prev_plan == "free" else "Subscription Updated",
+                        user_id=user.id,
+                        user_name=user.name,
+                        user_email=user.email,
+                        plan=plan,
+                        provider="Razorpay",
+                    )
+                elif new_paid_cycle:
+                    notify_subscription_event(
+                        event_kind="Subscription Renewed",
+                        user_id=user.id,
+                        user_name=user.name,
+                        user_email=user.email,
+                        plan=plan,
+                        provider="Razorpay",
+                    )
             elif reconciled:
                 db.rollback()
                 raise HTTPException(409, "Razorpay confirmed an active subscription, but its plan could not be matched to this app. Check the configured Razorpay plan IDs.")
         elif status in ("cancelled", "completed", "halted", "expired"):
+            prev_plan = user.plan
             if attempt: attempt.status='failed' if status in ('halted','expired') else 'cancelled';attempt.updated_at=now()
             payment=db.get(Payment,'razorpay:subscription:'+str(subscription.get('id') or user.razorpay_subscription_id))
             if payment: payment.status='failed' if status in ('halted','expired') else 'cancelled'
             user.plan = "free"
             user.razorpay_subscription_id = None
             db.commit()
+            if prev_plan != "free":
+                notify_subscription_event(
+                    event_kind="Subscription Halted" if status in ("halted", "expired") else "Subscription Cancelled",
+                    user_id=user.id,
+                    user_name=user.name,
+                    user_email=user.email,
+                    plan=prev_plan,
+                    provider="Razorpay",
+                )
         elif attempt and status == 'created':
             if attempt.status != 'abandoned': attempt.status='pending';attempt.updated_at=now()
             db.commit()
@@ -437,6 +508,14 @@ def portal(db: Session = Depends(get_db), user: User = Depends(current_user)):
             raise HTTPException(502, "Razorpay could not be reached. Please try again.") from exc
         if response.status_code >= 400:
             raise HTTPException(502, "Razorpay could not schedule subscription cancellation.")
+        notify_subscription_event(
+            event_kind="Cancellation Scheduled",
+            user_id=user.id,
+            user_name=user.name,
+            user_email=user.email,
+            plan=user.plan,
+            provider="Razorpay",
+        )
         return {"ok": True, "message": "Cancellation is scheduled for the end of your current billing cycle."}
 
     if not os.getenv("STRIPE_SECRET_KEY") or not user.stripe_customer_id:
@@ -457,6 +536,14 @@ def set_subscription_cancellation(body: SubscriptionCancellationInput, db: Sessi
             remote = stripe.Subscription.modify(user.subscription_id, cancel_at_period_end=body.cancel_at_period_end)
             item = ((remote.get('items') or {}).get('data') or [{}])[0]
             period_end = remote.get('current_period_end') or item.get('current_period_end')
+            notify_subscription_event(
+                event_kind="Cancellation Scheduled" if body.cancel_at_period_end else "Renewal Resumed",
+                user_id=user.id,
+                user_name=user.name,
+                user_email=user.email,
+                plan=user.plan,
+                provider="Stripe",
+            )
             return {'provider':'stripe','status':remote.get('status'),'cancel_at_period_end':bool(remote.get('cancel_at_period_end')),'current_period_end':period_end,'cancel_at':remote.get('cancel_at')}
         except Exception as exc:
             raise HTTPException(502, 'Stripe could not update the subscription renewal setting.') from exc
@@ -474,6 +561,14 @@ def set_subscription_cancellation(body: SubscriptionCancellationInput, db: Sessi
             response = httpx.post(f'https://api.razorpay.com/v1/subscriptions/{user.razorpay_subscription_id}/cancel', auth=(key_id,secret), json={'cancel_at_cycle_end':True}, timeout=15)
             response.raise_for_status()
             remote = response.json()
+            notify_subscription_event(
+                event_kind="Cancellation Scheduled",
+                user_id=user.id,
+                user_name=user.name,
+                user_email=user.email,
+                plan=user.plan,
+                provider="Razorpay",
+            )
             return {'provider':'razorpay','status':remote.get('status'),'cancel_at_period_end':True,'current_period_end':remote.get('current_end'),'cancel_at':remote.get('end_at')}
         except HTTPException:
             raise
@@ -498,6 +593,7 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
         return {"ok": True}
     obj = event["data"]["object"].to_dict()
     kind = event["type"]
+    pending_notice: dict | None = None
     if kind == "checkout.session.completed" and obj.get("payment_status") == "paid":
         target = db.get(User, obj.get("client_reference_id"))
         if target:
@@ -506,13 +602,32 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                 tokens = int(metadata.get('tokens', 0) or 0)
                 payment_id = 'stripe:topup-session:' + obj.get('id', '')
                 payment = db.get(Payment, payment_id)
+                newly_paid = False
                 if payment:
                     transitioned = db.query(Payment).filter(Payment.id == payment_id, Payment.status != 'paid').update({Payment.status:'paid'}, synchronize_session=False)
-                    if transitioned: db.query(User).filter(User.id == target.id).update({User.topup_tokens:User.topup_tokens + tokens}, synchronize_session=False)
+                    if transitioned:
+                        db.query(User).filter(User.id == target.id).update({User.topup_tokens:User.topup_tokens + tokens}, synchronize_session=False)
+                        newly_paid = True
                 else:
                     db.add(Payment(id=payment_id, user_id=target.id, provider='stripe', status='paid', plan='topup', kind='topup', tokens=tokens, amount=obj.get('amount_total'), currency=obj.get('currency'), created_at=now()))
                     db.query(User).filter(User.id == target.id).update({User.topup_tokens:User.topup_tokens + tokens}, synchronize_session=False)
-                db.add(WebhookEvent(id=event_id)); db.commit(); return {'ok': True}
+                    newly_paid = True
+                db.add(WebhookEvent(id=event_id)); db.commit()
+                if newly_paid:
+                    notify_subscription_event(
+                        event_kind="Token Top-up Purchased",
+                        user_id=target.id,
+                        user_name=target.name,
+                        user_email=target.email,
+                        plan=target.plan,
+                        provider="Stripe",
+                        amount=obj.get("amount_total"),
+                        currency=obj.get("currency"),
+                        extra={"Tokens": f"{tokens:,}"},
+                    )
+                return {'ok': True}
+            prev_plan = target.plan
+            prev_sub_id = target.subscription_id
             target.stripe_customer_id = obj.get("customer")
             target.subscription_id = obj.get("subscription")
             target.razorpay_subscription_id = None
@@ -520,15 +635,36 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
             plan = obj.get("metadata", {}).get("plan")
             target.plan = plan if get_plan(db, plan) else "free"
             if target.plan != 'free': target.subscription_tokens = int(get_plan_limits(db, target.plan)['tokens'])
+            if target.plan != 'free' and (prev_plan != target.plan or prev_sub_id != target.subscription_id):
+                pending_notice = {
+                    "event_kind": "Subscription Activated" if prev_plan == "free" else "Subscription Updated",
+                    "user_id": target.id,
+                    "user_name": target.name,
+                    "user_email": target.email,
+                    "plan": target.plan,
+                    "provider": "Stripe",
+                    "amount": obj.get("amount_total"),
+                    "currency": obj.get("currency"),
+                }
     elif kind in ("customer.subscription.updated", "customer.subscription.deleted"):
         target = db.query(User).filter_by(subscription_id=obj.get("id"), billing_provider="stripe").first()
         if target:
+            prev_plan = target.plan
             items = obj.get("items", {}).get("data", [])
             price = items[0].get("price", {}).get("id") if items else None
             mapped = provider_plan_slug(db, 'stripe', price) if price else None
             plan = mapped or obj.get("metadata", {}).get("plan", "free")
             target.plan = plan if obj.get("status") in ("active", "trialing") and get_plan(db, plan) and kind != "customer.subscription.deleted" else "free"
             if target.plan != 'free': target.subscription_tokens = int(get_plan_limits(db, target.plan)['tokens'])
+            if prev_plan != target.plan:
+                pending_notice = {
+                    "event_kind": "Subscription Cancelled" if target.plan == "free" else ("Subscription Activated" if prev_plan == "free" else "Subscription Updated"),
+                    "user_id": target.id,
+                    "user_name": target.name,
+                    "user_email": target.email,
+                    "plan": prev_plan if target.plan == "free" else target.plan,
+                    "provider": "Stripe",
+                }
     elif kind == "invoice.paid":
         customer_id = obj.get("customer")
         target = db.query(User).filter_by(stripe_customer_id=customer_id, billing_provider="stripe").first() if customer_id else None
@@ -537,8 +673,21 @@ async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
                 target.subscription_tokens = int(get_plan_limits(db, target.plan)['tokens'])
             db.add(Payment(id="stripe:" + obj["id"], user_id=target.id, provider="stripe", status="paid", plan=target.plan,
                            amount=obj.get("amount_paid"), currency=obj.get("currency"), created_at=now()))
+            if obj.get("billing_reason") == "subscription_cycle":
+                pending_notice = {
+                    "event_kind": "Subscription Renewed",
+                    "user_id": target.id,
+                    "user_name": target.name,
+                    "user_email": target.email,
+                    "plan": target.plan,
+                    "provider": "Stripe",
+                    "amount": obj.get("amount_paid"),
+                    "currency": obj.get("currency"),
+                }
     db.add(WebhookEvent(id=event_id))
     db.commit()
+    if pending_notice:
+        notify_subscription_event(**pending_notice)
     return {"ok": True}
 
 
@@ -563,6 +712,7 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
     except (ValueError, UnicodeDecodeError) as exc:
         raise HTTPException(400, "Invalid webhook payload.") from exc
     kind = event.get("event", "")
+    pending_notice: dict | None = None
     if kind == 'payment_link.paid':
         link = event.get('payload', {}).get('payment_link', {}).get('entity', {})
         notes = link.get('notes') or {}
@@ -571,20 +721,36 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
         if target and payment.get('id'):
             payment_id='razorpay:topup-link:'+str(link.get('id') or '')
             existing = db.get(Payment, payment_id) or db.get(Payment, 'razorpay:'+payment['id'])
+            newly_paid = False
+            tokens = int(notes.get('tokens', 0) or 0)
             if not existing:
-                tokens = int(notes.get('tokens', 0) or 0)
                 db.query(User).filter(User.id == target.id).update({User.topup_tokens:User.topup_tokens + tokens}, synchronize_session=False)
-                db.add(Payment(id=payment_id,user_id=target.id,provider='razorpay',status=payment.get('status','captured'),plan='topup',kind='topup',tokens=int(notes.get('tokens',0) or 0),amount=payment.get('amount'),currency=payment.get('currency'),created_at=now()))
+                db.add(Payment(id=payment_id,user_id=target.id,provider='razorpay',status=payment.get('status','captured'),plan='topup',kind='topup',tokens=tokens,amount=payment.get('amount'),currency=payment.get('currency'),created_at=now()))
+                newly_paid = True
             else:
                 transitioned = db.query(Payment).filter(Payment.id == existing.id, Payment.status.notin_(['paid','captured'])).update({Payment.status:payment.get('status','captured')}, synchronize_session=False)
                 if transitioned:
-                    tokens = int(notes.get('tokens', 0) or 0)
                     db.query(User).filter(User.id == target.id).update({User.topup_tokens:User.topup_tokens + tokens}, synchronize_session=False)
-            db.add(WebhookEvent(id=event_id)); db.commit(); return {'ok':True}
+                    newly_paid = True
+            db.add(WebhookEvent(id=event_id)); db.commit()
+            if newly_paid:
+                notify_subscription_event(
+                    event_kind="Token Top-up Purchased",
+                    user_id=target.id,
+                    user_name=target.name,
+                    user_email=target.email,
+                    plan=target.plan,
+                    provider="Razorpay",
+                    amount=payment.get("amount"),
+                    currency=payment.get("currency"),
+                    extra={"Tokens": f"{tokens:,}"},
+                )
+            return {'ok':True}
     subscription = event.get("payload", {}).get("subscription", {}).get("entity", {})
     sub_id, plan_id = subscription.get("id"), subscription.get("plan_id")
     target = db.query(User).filter_by(razorpay_subscription_id=sub_id).first() if sub_id else None
     if target:
+        prev_plan = target.plan
         tier = provider_plan_slug(db, 'razorpay', plan_id) if plan_id else None
         # Notes are attached when the subscription is created, so existing subscriptions
         # remain mappable even if an operator later rotates a Razorpay plan ID.
@@ -596,13 +762,47 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
             target.billing_provider = "razorpay"
             target.subscription_id = None
             target.stripe_customer_id = None
+            if prev_plan != tier:
+                pending_notice = {
+                    "event_kind": "Subscription Activated" if prev_plan == "free" else "Subscription Updated",
+                    "user_id": target.id,
+                    "user_name": target.name,
+                    "user_email": target.email,
+                    "plan": tier,
+                    "provider": "Razorpay",
+                }
         elif kind in ("subscription.cancelled", "subscription.completed", "subscription.halted", "subscription.paused"):
             target.plan = "free"
+            if prev_plan != "free":
+                pending_notice = {
+                    "event_kind": "Subscription Halted" if kind == "subscription.halted" else "Subscription Cancelled",
+                    "user_id": target.id,
+                    "user_name": target.name,
+                    "user_email": target.email,
+                    "plan": prev_plan,
+                    "provider": "Razorpay",
+                }
         if kind == "subscription.charged":
             payment = event.get("payload", {}).get("payment", {}).get("entity", {})
             if payment.get("id"):
                 db.add(Payment(id="razorpay:" + payment["id"], user_id=target.id, provider="razorpay", status=payment.get("status", "captured"), plan=target.plan,
                                amount=payment.get("amount"), currency=payment.get("currency"), created_at=now()))
+                if pending_notice is None and target.plan != "free":
+                    pending_notice = {
+                        "event_kind": "Subscription Renewed",
+                        "user_id": target.id,
+                        "user_name": target.name,
+                        "user_email": target.email,
+                        "plan": target.plan,
+                        "provider": "Razorpay",
+                        "amount": payment.get("amount"),
+                        "currency": payment.get("currency"),
+                    }
+                elif pending_notice is not None:
+                    pending_notice["amount"] = payment.get("amount")
+                    pending_notice["currency"] = payment.get("currency")
     db.add(WebhookEvent(id=event_id))
     db.commit()
+    if pending_notice:
+        notify_subscription_event(**pending_notice)
     return {"ok": True}

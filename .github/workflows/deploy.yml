@@ -20,20 +20,60 @@ jobs:
           cache: pip
           cache-dependency-path: services/api/requirements.txt
       - run: pip install -r services/api/requirements.txt
-      - run: python -m pytest services/api/tests/test_workflow.py -q
+      - run: python -m pytest services/api/tests/test_workflow.py services/api/tests/test_slack.py -q
         env:
-          DATABASE_URL: sqlite:///:memory:
+          DATABASE_URL: "sqlite:///:memory:"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - run: cd apps/web && npm ci && npm run typecheck
       - run: cd apps/admin && npm ci && npm run typecheck
 
+  notify-verify-failed:
+    needs: verify
+    runs-on: ubuntu-latest
+    if: failure() && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    steps:
+      - uses: actions/checkout@v4
+      - name: Notify Slack — Pre-deploy verification failed
+        env:
+          SLACK_DEPLOY_WEBHOOK_URL: ${{ secrets.SLACK_DEPLOY_WEBHOOK_URL }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_DEPLOY_CHANNEL: ${{ secrets.SLACK_DEPLOY_CHANNEL }}
+          DEPLOY_STATUS: "failed"
+          DEPLOY_TITLE: "❌ Production deploy failed (CI verification failed)"
+          DEPLOY_COLOR: "#ef4444"
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/notify_deploy_slack.py
+
   deploy:
     needs: verify
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    if: success() && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Notify Slack — Deploy started
+        env:
+          SLACK_DEPLOY_WEBHOOK_URL: ${{ secrets.SLACK_DEPLOY_WEBHOOK_URL }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_DEPLOY_CHANNEL: ${{ secrets.SLACK_DEPLOY_CHANNEL }}
+          DEPLOY_STATUS: "started"
+          DEPLOY_TITLE: "🚀 Production deploy started"
+          DEPLOY_COLOR: "#3b82f6"
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/notify_deploy_slack.py
+
       - name: Deploy over SSH to existing AWS EC2 instance
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
@@ -76,3 +116,37 @@ jobs:
             fi
             docker image prune -f
           EOF
+
+      - name: Notify Slack — Deploy completed
+        if: success()
+        env:
+          SLACK_DEPLOY_WEBHOOK_URL: ${{ secrets.SLACK_DEPLOY_WEBHOOK_URL }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_DEPLOY_CHANNEL: ${{ secrets.SLACK_DEPLOY_CHANNEL }}
+          DEPLOY_STATUS: "completed"
+          DEPLOY_TITLE: "✅ Production deploy completed"
+          DEPLOY_COLOR: "#22c55e"
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/notify_deploy_slack.py
+
+      - name: Notify Slack — Deploy failed
+        if: failure()
+        env:
+          SLACK_DEPLOY_WEBHOOK_URL: ${{ secrets.SLACK_DEPLOY_WEBHOOK_URL }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_DEPLOY_CHANNEL: ${{ secrets.SLACK_DEPLOY_CHANNEL }}
+          DEPLOY_STATUS: "failed"
+          DEPLOY_TITLE: "🚨 Production deploy failed"
+          DEPLOY_COLOR: "#ef4444"
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/notify_deploy_slack.py

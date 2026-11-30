@@ -10,6 +10,7 @@ from .database import get_db, User, now
 from .config import PRODUCTION, PUBLIC_WEB_URL
 from .plan_catalog import get_plan_limits, get_plan
 from .security import password_hash, current_user
+from .slack import notify_user_login, notify_user_registered
 from sqlalchemy.exc import IntegrityError
 
 router = APIRouter(prefix='/api/v1/auth')
@@ -61,7 +62,8 @@ async def google_callback(request:Request, code:str='', state:str='', db=Depends
         if taken: raise HTTPException(409,'That Google account is connected to another workspace.')
     else: user=db.query(User).filter_by(google_sub=info['sub']).first() or db.query(User).filter_by(email=email).first()
     if user and not user.is_active: raise HTTPException(403,'This account has been suspended. Contact support.')
-    if not user:
+    is_new_user = not user
+    if is_new_user:
         free_enabled = get_plan(db, 'free') is not None
         free_started_at = now() if free_enabled else (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
         user=User(email=email,name=info.get('name','Builder')[:80],password=password_hash(secrets.token_urlsafe(48)),free_started_at=free_started_at,free_trial_used=1,subscription_tokens=get_plan_limits(db, 'free')['tokens'] if free_enabled else 0)
@@ -76,6 +78,10 @@ async def google_callback(request:Request, code:str='', state:str='', db=Depends
     response=RedirectResponse(os.getenv('ADMIN_WEB_ORIGIN','http://localhost:3001') if admin_login else PUBLIC_WEB_URL + '/agents')
     from .main import set_session
     set_session(response,db,user)
+    if is_new_user:
+        notify_user_registered(user_id=user.id, name=user.name, email=user.email, method='Google OAuth', plan=user.plan)
+    elif not linked:
+        notify_user_login(user_id=user.id, name=user.name, email=user.email, method='Google OAuth', plan=user.plan, is_admin=admin_login)
     cookie_domain=os.getenv('COOKIE_DOMAIN') or None
     response.delete_cookie('af_oauth_state',domain=cookie_domain)
     response.delete_cookie('af_oauth_verifier',domain=cookie_domain)

@@ -5,6 +5,8 @@ os.environ.pop('COHERE_API_KEY', None)
 os.environ.pop('REDIS_URL', None)
 os.environ['EMBEDDING_PROVIDER'] = 'local'
 os.environ['EVAL_PROVIDER'] = 'local'
+for _slack_key in ('SLACK_SUPPORT_WEBHOOK_URL', 'SLACK_EVENTS_WEBHOOK_URL', 'SLACK_DEPLOY_WEBHOOK_URL', 'SLACK_BOT_TOKEN'):
+    os.environ[_slack_key] = ''
 
 import pytest
 from fastapi.testclient import TestClient

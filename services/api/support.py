@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from .database import SupportTicket, SupportTicketMessage, User, get_db, now
 from .security import current_user
+from .slack import notify_support_ticket_created, notify_support_ticket_reply
 
 router = APIRouter(prefix="/api/v1/support", tags=["support"])
 
@@ -55,6 +56,14 @@ def create_ticket(body: TicketCreate, db: Session = Depends(get_db), user: User 
     db.add(SupportTicketMessage(ticket_id=ticket.id, author_id=user.id, author_role="user", body=message))
     ticket.updated_at = now()
     db.commit()
+    notify_support_ticket_created(
+        ticket_id=ticket.id,
+        subject=ticket.subject,
+        message=message,
+        user_name=user.name,
+        user_email=user.email,
+        user_plan=user.plan,
+    )
     return ticket_item(db, ticket)
 
 
@@ -86,4 +95,11 @@ def reply_ticket(ticket_id: str, body: ReplyCreate, db: Session = Depends(get_db
     ticket.user_unread = 0
     ticket.updated_at = now()
     db.commit()
+    notify_support_ticket_reply(
+        ticket_id=ticket.id,
+        subject=ticket.subject,
+        message=message,
+        user_name=user.name,
+        user_email=user.email,
+    )
     return {"ok": True, "status": ticket.status}
