@@ -216,17 +216,31 @@ def set_session(response, db, user):
     cookie_domain = os.getenv('COOKIE_DOMAIN') or None
     response.set_cookie('agentforge_session', token, max_age=seconds, httponly=True, secure=PRODUCTION, samesite='lax', path='/', domain=cookie_domain)
 
-def check_document_quota(db, user, extra=1):
+def free_trial_expired(user) -> bool:
+    if user.plan != 'free' or not user.free_started_at:
+        return False
+    try:
+        started = datetime.fromisoformat(user.free_started_at.replace('Z', '+00:00'))
+        return (datetime.now(timezone.utc) - started).days >= 30
+    except ValueError:
+        return False
+
+def primary_bot_id(db, user_id: str) -> str | None:
+    row = db.query(Bot.id).filter_by(user_id=user_id).order_by(Bot.created_at.asc(), Bot.id.asc()).first()
+    return row[0] if row else None
+
+def check_document_quota(db, user, extra=1, bot_id=None):
     db.execute(update(User).where(User.id == user.id).values(plan=User.plan))
-    if user.plan == 'free' and user.free_started_at:
-        try:
-            started = datetime.fromisoformat(user.free_started_at.replace('Z', '+00:00'))
-            if (datetime.now(timezone.utc) - started).days >= 30:
-                raise HTTPException(403, 'Your Free plan has ended. Choose a paid plan or contact an administrator.')
-        except ValueError:
-            pass
+    if free_trial_expired(user):
+        if int(user.topup_tokens or 0) <= 0:
+            raise HTTPException(403, 'Your Free plan has ended. Add top-up tokens or choose a paid plan.')
+        if bot_id and (primary := primary_bot_id(db, user.id)) and bot_id != primary:
+            raise HTTPException(403, 'Top-up credits on an expired Free plan cover a single agent only. Upgrade to use additional agents.')
+        doc_limit = max(1, get_plan_limits(db, 'free')['documents'])
+    else:
+        doc_limit = get_plan_limits(db, user.plan)['documents']
     total = db.query(Document).join(Bot, Document.bot_id == Bot.id).filter(Bot.user_id == user.id).count()
-    if total + extra > get_plan_limits(db, user.plan)['documents']: raise HTTPException(403, 'Document limit reached. Upgrade your plan to add more sources.')
+    if total + extra > doc_limit: raise HTTPException(403, 'Document limit reached. Upgrade your plan to add more sources.')
 
 @app.get('/health')
 def health(): return {'status': 'ok', 'generation': 'openai' if os.getenv('OPENAI_API_KEY') else 'local-extractive'}
@@ -368,14 +382,13 @@ def list_bots(db: DBSession = Depends(get_db), user=Depends(current_user)):
 @app.post('/api/v1/bots', status_code=201)
 def create_bot(body: BotInput, db: DBSession = Depends(get_db), user=Depends(current_user)):
     db.execute(update(User).where(User.id == user.id).values(plan=User.plan))
-    if user.plan == 'free' and user.free_started_at:
-        try:
-            started = datetime.fromisoformat(user.free_started_at.replace('Z', '+00:00'))
-            if (datetime.now(timezone.utc) - started).days >= 30:
-                raise HTTPException(403, 'Your Free plan has ended. Choose a paid plan or contact an administrator.')
-        except ValueError:
-            pass
-    if db.query(Bot).filter_by(user_id=user.id).count() >= get_plan_limits(db, user.plan)['bots']: raise HTTPException(403, 'Agent limit reached. Upgrade your plan to create more agents.')
+    if free_trial_expired(user):
+        if int(user.topup_tokens or 0) <= 0:
+            raise HTTPException(403, 'Your Free plan has ended. Add top-up tokens or choose a paid plan.')
+        bot_limit = 1
+    else:
+        bot_limit = get_plan_limits(db, user.plan)['bots']
+    if db.query(Bot).filter_by(user_id=user.id).count() >= bot_limit: raise HTTPException(403, 'Agent limit reached. Upgrade your plan to create more agents.')
     slug = (re.sub(r'[^a-z0-9]+', '-', body.name.lower()).strip('-') or 'agent') + '-' + secrets.token_hex(3)
     bot = Bot(user_id=user.id, name=body.name.strip(), description=body.description, slug=slug)
     db.add(bot)
@@ -492,7 +505,7 @@ def documents(bot_id: str, db: DBSession = Depends(get_db), user=Depends(current
 @app.post('/api/v1/bots/{bot_id}/documents', status_code=202)
 def add_document(bot_id: str, body: SourceInput, tasks: BackgroundTasks, db: DBSession = Depends(get_db), user=Depends(current_user)):
     owned_bot(db, bot_id, user)
-    check_document_quota(db, user)
+    check_document_quota(db, user, bot_id=bot_id)
     if not body.url and not body.content.strip(): raise HTTPException(422, 'Add text or a website URL.')
     doc = Document(bot_id=bot_id, name=body.name, content=body.content, source_type='url' if body.url else 'text', source_uri=body.url or '')
     db.add(doc)
@@ -504,7 +517,7 @@ def add_document(bot_id: str, body: SourceInput, tasks: BackgroundTasks, db: DBS
 @app.post('/api/v1/bots/{bot_id}/documents/upload', status_code=202)
 async def upload_document(bot_id: str, tasks: BackgroundTasks, file: UploadFile = File(...), db: DBSession = Depends(get_db), user=Depends(current_user)):
     owned_bot(db, bot_id, user)
-    check_document_quota(db, user)
+    check_document_quota(db, user, bot_id=bot_id)
     raw = await file.read(MAX_BYTES + 1)
     name = Path(file.filename or 'document.txt').name[:200]
     try: text = await asyncio.to_thread(parse_file, name, raw)
@@ -715,14 +728,12 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
             pass
     rate_limit(db, f'chat:{key}:{request.client.host if request.client else "unknown"}', 30)
     user = db.get(User, bot.user_id)
-    if user.plan == 'free' and user.free_started_at:
-        try:
-            started = datetime.fromisoformat(user.free_started_at.replace('Z', '+00:00'))
-            if (datetime.now(timezone.utc) - started).days >= 30:
-                raise HTTPException(403, 'Your 30-day Free plan has ended. Choose a paid plan or contact an administrator.')
-        except ValueError:
-            pass
-    if user.subscription_tokens <= 0 and user.topup_tokens <= 0:
+    if free_trial_expired(user):
+        if int(user.topup_tokens or 0) <= 0:
+            raise HTTPException(403, 'Your 30-day Free plan has ended. Add top-up tokens or choose a paid plan.')
+        if bot.id != primary_bot_id(db, user.id):
+            raise HTTPException(403, 'Top-up credits on an expired Free plan cover a single agent only. Upgrade to use additional agents.')
+    elif user.subscription_tokens <= 0 and user.topup_tokens <= 0:
         raise HTTPException(429, 'No token credits remain. Add a top-up or renew your subscription.')
     conversation = None
     if body.conversation_id:
@@ -807,8 +818,9 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
                 store.add(stored)
                 store.flush()
                 remaining = max(0, int(tokens or 0))
-                from_subscription = min(store_user.subscription_tokens, remaining)
-                store_user.subscription_tokens -= from_subscription
+                available_subscription = 0 if free_trial_expired(store_user) else store_user.subscription_tokens
+                from_subscription = min(available_subscription, remaining)
+                store_user.subscription_tokens = max(0, store_user.subscription_tokens - from_subscription)
                 from_topup = remaining - from_subscription
                 store_user.topup_tokens = max(0, store_user.topup_tokens - from_topup)
                 if remaining:
@@ -888,7 +900,7 @@ def fix_flag(bot_id: str, flag_id: str, body: FixInput, tasks: BackgroundTasks, 
     owned_bot(db, bot_id, user)
     flag = db.query(Flag).filter_by(id=flag_id, bot_id=bot_id).first()
     if not flag: raise HTTPException(404, 'Question not found.')
-    check_document_quota(db, user)
+    check_document_quota(db, user, bot_id=bot_id)
     doc = Document(bot_id=bot_id, name='Answer: ' + flag.question[:80], content=f'Question: {flag.question}\nAnswer: {body.answer}')
     flag.status = 'resolved'
     db.add(doc)
@@ -909,12 +921,11 @@ def usage(db: DBSession = Depends(get_db), user=Depends(current_user)):
     billing_provider = ('razorpay' if user.razorpay_subscription_id else 'stripe') if (user.razorpay_subscription_id or user.subscription_id) else selected_provider
     from .billing import _public_plans
     limits = get_plan_limits(db, user.plan)
-    free_eligible = user.plan != 'free' or not user.free_started_at
-    if user.plan == 'free' and user.free_started_at:
-        try: free_eligible = (datetime.now(timezone.utc) - datetime.fromisoformat(user.free_started_at.replace('Z', '+00:00'))).days < 30
-        except ValueError: free_eligible = True
-    if user.plan == 'free' and not free_eligible: limits = {'bots':0,'documents':0,'tokens':0}
-    return {'plan': user.plan, 'display_plan': user.plan if free_eligible else 'none', 'limits': limits, 'plans': _public_plans(db, selected_provider), 'bots': db.query(Bot).filter_by(user_id=user.id).count(), 'documents': db.query(Document).join(Bot).filter(Bot.user_id == user.id).count(), 'messages': db.query(Message).join(Bot).filter(Bot.user_id == user.id, Message.role == 'user', Message.created_at.startswith(month)).count(), 'billing_configured': payment_provider_status(db)[selected_provider]['configured'], 'has_subscription': user_has_subscription, 'has_pending_subscription': bool(user.razorpay_subscription_id or user.subscription_id), 'payment_provider': billing_provider, 'checkout_provider': selected_provider, 'subscription_tokens': user.subscription_tokens, 'topup_tokens': user.topup_tokens, 'free_started_at': user.free_started_at}
+    expired_free = free_trial_expired(user)
+    free_eligible = not expired_free
+    if expired_free:
+        limits = {'bots': 1, 'documents': get_plan_limits(db, 'free')['documents'], 'tokens': 0} if int(user.topup_tokens or 0) > 0 else {'bots': 0, 'documents': 0, 'tokens': 0}
+    return {'plan': user.plan, 'display_plan': user.plan if free_eligible else 'none', 'limits': limits, 'plans': _public_plans(db, selected_provider), 'bots': db.query(Bot).filter_by(user_id=user.id).count(), 'documents': db.query(Document).join(Bot).filter(Bot.user_id == user.id).count(), 'messages': db.query(Message).join(Bot).filter(Bot.user_id == user.id, Message.role == 'user', Message.created_at.startswith(month)).count(), 'billing_configured': payment_provider_status(db)[selected_provider]['configured'], 'has_subscription': user_has_subscription, 'has_pending_subscription': bool(user.razorpay_subscription_id or user.subscription_id), 'payment_provider': billing_provider, 'checkout_provider': selected_provider, 'subscription_tokens': 0 if expired_free else user.subscription_tokens, 'topup_tokens': user.topup_tokens, 'free_started_at': user.free_started_at}
 
 @app.get('/api/v1/account/token-usage')
 def token_usage(db: DBSession = Depends(get_db), user=Depends(current_user)):

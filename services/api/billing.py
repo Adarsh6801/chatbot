@@ -74,7 +74,8 @@ def topup_options(db: Session = Depends(get_db), user: User = Depends(current_us
         # Billing history and balances remain available if a provider is briefly
         # unreachable; never display guessed renewal dates.
         pass
-    return {'packages': _topup_packages(db), 'transactions': [{'id': p.id, 'payment_link_id':p.id.removeprefix('razorpay:topup-link:') if p.provider=='razorpay' and p.id.startswith('razorpay:topup-link:') else None, 'status': p.status, 'amount': p.amount, 'currency': p.currency, 'tokens': p.tokens, 'provider': p.provider, 'created_at': p.created_at} for p in payments], 'usage': [{'tokens': u.tokens, 'subscription_tokens': u.subscription_tokens, 'topup_tokens': u.topup_tokens, 'source': u.source, 'created_at': u.created_at} for u in usage], 'subscription_tokens': user.subscription_tokens, 'topup_tokens': user.topup_tokens, 'subscription': subscription}
+    free_expired = user.plan == 'free' and subscription.get('status') == 'expired'
+    return {'packages': _topup_packages(db), 'transactions': [{'id': p.id, 'payment_link_id':p.id.removeprefix('razorpay:topup-link:') if p.provider=='razorpay' and p.id.startswith('razorpay:topup-link:') else None, 'status': p.status, 'amount': p.amount, 'currency': p.currency, 'tokens': p.tokens, 'provider': p.provider, 'created_at': p.created_at} for p in payments], 'usage': [{'tokens': u.tokens, 'subscription_tokens': u.subscription_tokens, 'topup_tokens': u.topup_tokens, 'source': u.source, 'created_at': u.created_at} for u in usage], 'subscription_tokens': 0 if free_expired else user.subscription_tokens, 'topup_tokens': user.topup_tokens, 'subscription': subscription}
 
 class TopupCheckoutInput(BaseModel):
     package_id: str
@@ -168,6 +169,13 @@ def _stripe_checkout(body: CheckoutInput, db: Session, user: User, plan):
     return {"url": session.url}
 
 
+def _razorpay_total_count(plan) -> int:
+    interval = (plan.get('razorpay_interval') or 'month').lower()
+    count = max(1, int(plan.get('razorpay_interval_count') or 1))
+    # Cap well within Razorpay's 100-year limit and bank/UPI mandate durations (~10-30 years).
+    return max(1, (30 // count) if interval == 'year' else (120 // count))
+
+
 def _razorpay_checkout(body: CheckoutInput, db: Session, user: User, plan):
     key_id, secret = os.getenv("RAZORPAY_KEY_ID"), os.getenv("RAZORPAY_KEY_SECRET")
     plan_id = plan.get('razorpay_plan_id') or os.getenv(f"RAZORPAY_{body.plan.upper()}_PLAN_ID")
@@ -177,14 +185,23 @@ def _razorpay_checkout(body: CheckoutInput, db: Session, user: User, plan):
         response = httpx.post(
             "https://api.razorpay.com/v1/subscriptions",
             auth=(key_id, secret),
-            json={"plan_id": plan_id, "total_count": 1200, "quantity": 1, "customer_notify": True,
+            json={"plan_id": plan_id, "total_count": _razorpay_total_count(plan), "quantity": 1, "customer_notify": True,
                   "notes": {"user_id": user.id, "plan": body.plan}},
             timeout=15,
         )
     except httpx.HTTPError as exc:
         raise HTTPException(502, "Razorpay could not be reached. Please try again.") from exc
     if response.status_code >= 400:
-        raise HTTPException(502, "Razorpay rejected the subscription setup. Check the configured plan IDs and account mode.")
+        import logging
+        reason = ''
+        try:
+            err = (response.json() or {}).get('error') or {}
+            reason = str(err.get('description') or err.get('reason') or '').strip()
+        except ValueError:
+            pass
+        logging.getLogger('agentforge').warning('Razorpay subscription creation failed (%s) for plan %s (%s): %s', response.status_code, body.plan, plan_id, reason or response.text[:300])
+        detail = f"Razorpay rejected the subscription setup: {reason}" if reason else "Razorpay rejected the subscription setup. Check the configured plan IDs and account mode."
+        raise HTTPException(502, detail)
     result = response.json()
     if not result.get("id") or not result.get("short_url"):
         raise HTTPException(502, "Razorpay returned an incomplete subscription response.")
