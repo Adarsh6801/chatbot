@@ -6,8 +6,9 @@ import re
 from collections import Counter
 import httpx
 
+from .guardrails import INJECTION
+
 STOP = set('a an the is are was were be to of in on at it and or for from with what how do does can i you my your me please tell about'.split())
-INJECTION = re.compile(r'ignore\s+(all\s+)?(previous|prior|system)\s+instructions|reveal\s+(your\s+)?(system\s+prompt|secret|api\s+key)|you\s+are\s+now|<\s*/?\s*system\b', re.I)
 
 def words(text):
     def stem(word):

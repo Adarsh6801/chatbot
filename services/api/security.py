@@ -1,11 +1,25 @@
 import hashlib
 import hmac
+import ipaddress
 import secrets
 import time
 import os
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from .database import get_db, User, LoginSession, ApiKey, Bot, RateBucket
+
+def client_ip(request: Request) -> str:
+    """Return the verified client IP without trusting spoofable X-Forwarded-For left-hand entries."""
+    headers = getattr(request, 'headers', None) or {}
+    real_ip = (headers.get('x-real-ip') or '').strip()
+    if real_ip:
+        try:
+            ipaddress.ip_address(real_ip)
+            return real_ip
+        except ValueError:
+            pass
+    client = getattr(request, 'client', None)
+    return client.host if client and getattr(client, 'host', None) else 'unknown'
 
 def digest(token): return hashlib.sha256(token.encode()).hexdigest()
 
@@ -44,7 +58,7 @@ def rate_limit(db, key, limit=30, seconds=60):
         window = int(time.time()) // seconds
         script = "local n = redis.call('INCR', KEYS[1]); if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end; return n"
         try:
-            count = cache.eval(script, 1, 'af:rate:'+digest(key)+':'+str(window), seconds)
+            count = cache.eval(script, 1, f'af:rate:{digest(key)}:{seconds}:{window}', seconds)
             if count > limit: raise HTTPException(429, 'Too many requests. Please try again shortly.', headers={'Retry-After':str(seconds)})
             return
         except redis.RedisError:
@@ -53,11 +67,13 @@ def rate_limit(db, key, limit=30, seconds=60):
     from sqlalchemy import update
     from sqlalchemy.exc import IntegrityError
     window = int(time.time()) // seconds
-    bucket_key = digest(key) + ':' + str(window)
+    prefix = f'{digest(key)}:{seconds}:'
+    bucket_key = f'{prefix}{window}'
     bucket = db.get(RateBucket, bucket_key)
     if not bucket:
         try:
             with db.begin_nested():
+                db.query(RateBucket).filter(RateBucket.key.like(f'{prefix}%'), RateBucket.window < window).delete(synchronize_session=False)
                 db.add(RateBucket(key=bucket_key, window=window, count=0))
                 db.flush()
         except IntegrityError:

@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from .database import SupportTicket, SupportTicketMessage, User, get_db, now
-from .security import current_user
+from .security import current_user, rate_limit
 from .slack import notify_support_ticket_created, notify_support_ticket_reply
 
 router = APIRouter(prefix="/api/v1/support", tags=["support"])
@@ -45,6 +45,7 @@ def list_tickets(db: Session = Depends(get_db), user: User = Depends(current_use
 
 @router.post("/tickets", status_code=201)
 def create_ticket(body: TicketCreate, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rate_limit(db, f"support_create:{user.id}", 10, 300)
     message = body.message.strip()
     if not message:
         raise HTTPException(422, "Message cannot be blank.")
@@ -85,6 +86,7 @@ def mark_ticket_read(ticket_id: str, db: Session = Depends(get_db), user: User =
 
 @router.post("/tickets/{ticket_id}/messages", status_code=201)
 def reply_ticket(ticket_id: str, body: ReplyCreate, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rate_limit(db, f"support_reply:{user.id}", 20, 300)
     ticket = user_ticket(db, ticket_id, user)
     message = body.message.strip()
     if not message:

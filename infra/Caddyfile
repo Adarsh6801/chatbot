@@ -6,8 +6,29 @@ www.{$WEB_DOMAIN} {
 	redir https://{$WEB_DOMAIN}{uri} permanent
 }
 
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+}
+
 {$WEB_DOMAIN} {
 	encode zstd gzip
+	import security_headers
+
+	request_body {
+		max_size 15MB
+	}
+
+	@not_embeddable not path /chat/* /widget-preview/* /widget.js /api/*
+	header @not_embeddable {
+		X-Frame-Options "SAMEORIGIN"
+		Content-Security-Policy "frame-ancestors 'self'"
+	}
 
 	@api path /api/* /widget.js /widget-preview/* /health /openapi.json /redoc
 	handle @api {
@@ -24,10 +45,22 @@ www.{$WEB_DOMAIN} {
 
 {$ADMIN_DOMAIN} {
 	encode zstd gzip
+	import security_headers
+
+	request_body {
+		max_size 15MB
+	}
+
+	@admin_pages not path /api/*
+	header @admin_pages {
+		X-Frame-Options "DENY"
+		Content-Security-Policy "frame-ancestors 'none'"
+	}
 
 	@api path /api/* /health
 	handle @api {
 		reverse_proxy api:8000 {
+			flush_interval -1
 			header_up X-Real-IP {remote_host}
 		}
 	}

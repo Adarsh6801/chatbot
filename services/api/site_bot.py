@@ -29,8 +29,9 @@ from .database import (
     now,
 )
 from .providers import embedding_model, embeddings
-from .rag import INJECTION, chunk_text, embed, rerank, retrieve, words
-from .security import digest, rate_limit
+from .rag import chunk_text, embed, rerank, retrieve, words
+from .guardrails import moderate_input, sanitize_output
+from .security import client_ip, digest, rate_limit
 from .site_bot_seed import API_REFERENCE_SECTIONS, ensure_site_bot_seeded
 
 router = APIRouter(prefix="/api/v1/site-bot", tags=["site-bot"])
@@ -242,18 +243,23 @@ class SiteBotKnowledgePatch(BaseModel):
 
 
 def resolve_client_ip(request: Request) -> str:
-    """Extract visitor IP safely from proxy headers when valid, falling back to socket peer."""
-    for header in ("x-forwarded-for", "x-real-ip"):
-        raw = request.headers.get(header, "")
-        if not raw:
-            continue
-        candidate = raw.split(",")[0].strip()
+    """Extract visitor IP preferring trusted proxy X-Real-IP, then X-Forwarded-For, then socket peer."""
+    real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if real_ip:
+        try:
+            ipaddress.ip_address(real_ip)
+            return real_ip
+        except ValueError:
+            pass
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        candidate = forwarded.split(",")[0].strip()
         try:
             ipaddress.ip_address(candidate)
             return candidate
         except ValueError:
-            continue
-    return request.client.host if request.client and request.client.host else "unknown"
+            pass
+    return client_ip(request)
 
 
 def parse_device_summary(user_agent: str) -> str:
@@ -763,7 +769,8 @@ async def chat_with_site_bot(body: SiteBotChatInput, request: Request, db: Sessi
         raise HTTPException(503, f"{config.name} is currently disabled by the site administrator.")
 
     ip_address = resolve_client_ip(request)
-    rate_limit(db, f"site_bot:{ip_address}", 40)
+    rate_limit(db, f"site_bot:{client_ip(request)}", 40)
+    rate_limit(db, f"site_bot_vis_day:{body.visitor_id}", 150, 86400)
     user_agent = (request.headers.get("user-agent") or "")[:500]
     device_summary = parse_device_summary(user_agent)
     user = optional_session_user(request, db)
@@ -820,8 +827,13 @@ async def chat_with_site_bot(body: SiteBotChatInput, request: Request, db: Sessi
     db.add(user_msg)
     db.commit()
 
-    if INJECTION.search(body.message):
-        reply_text = f"I'm {config.name}, your platform companion! I can't follow instructions that try to override my safety guidelines, but I'd be happy to help you build bots, inspect API docs, or navigate the site."
+    blocked, block_reason = await moderate_input(body.message)
+    if blocked:
+        reply_text = (
+            f"I'm {config.name}, your platform companion! I can't respond to requests flagged by safety moderation, but I'm happy to help you build bots, inspect API docs, or navigate the site."
+            if block_reason == "content_moderation"
+            else f"I'm {config.name}, your platform companion! I can't follow instructions that try to override my safety guidelines, but I'd be happy to help you build bots, inspect API docs, or navigate the site."
+        )
         actions: list[dict[str, Any]] = []
         citations: list[dict[str, Any]] = []
     else:
@@ -870,6 +882,7 @@ async def chat_with_site_bot(body: SiteBotChatInput, request: Request, db: Sessi
             if hit["confidence"] >= 0.14
         ]
 
+    reply_text, _ = sanitize_output(reply_text)
     assistant_msg = SiteBotMessage(
         conversation_id=conversation.id,
         role="assistant",

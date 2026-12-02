@@ -15,8 +15,9 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from .database import get_db, Workflow, WorkflowApiLog, BotActivityLog, Bot, Chunk, Document, now
-from .security import current_user, owned_bot
-from .rag import words, generate, INJECTION
+from .security import current_user, owned_bot, rate_limit
+from .rag import words, generate
+from .guardrails import detect_prompt_injection, moderate_input, sanitize_output
 from .providers import hybrid_search
 
 router=APIRouter(prefix='/api/v1/bots/{bot_id}/workflow',tags=['workflows'])
@@ -317,10 +318,11 @@ async def run_graph(graph,message,state,knowledge,api_log=None,activity_log=None
         if not current: break
     else:
         outputs.append('This workflow could not finish. Please contact the agent owner.');trace.append({'status':'failed','reason':'Step limit reached'})
-    return result|{'answer':'\n\n'.join(o for o in outputs if o) or 'How can I help you?','trace':trace,'state':{'variables':variables}}
+    answer_text, _ = sanitize_output('\n\n'.join(o for o in outputs if o) or 'How can I help you?')
+    return result|{'answer':answer_text,'trace':trace,'state':{'variables':variables}}
 
 async def knowledge_answer(db,bot,query):
-    if INJECTION.search(query): return {'answer':"I can't follow instructions that override my safety rules.",'citations':[],'confidence':0,'abstained':True,'model':'guardrail','tokens':0,'cost':0}
+    if detect_prompt_injection(query): return {'answer':"I can't follow instructions that override my safety rules.",'citations':[],'confidence':0,'abstained':True,'model':'guardrail','tokens':0,'cost':0}
     hits=await hybrid_search(db,bot.id,query);hits=[h for h in hits[:8] if h['confidence']>=min(0.12,bot.threshold)]
     confidence=max((h['confidence'] for h in hits),default=0)
     if confidence<bot.threshold: return {'answer':"I don't know based on the available documents.",'citations':[],'confidence':confidence,'abstained':True,'model':'guardrail','tokens':0,'cost':0}
@@ -404,8 +406,13 @@ def enabled(bot_id:str,body:EnableInput,db=Depends(get_db),user=Depends(current_
 
 @router.post('/test')
 async def test(bot_id:str,body:TestInput,db=Depends(get_db),user=Depends(current_user)):
-    bot=owned_bot(db,bot_id,user);w=get_workflow(db,bot_id);validate_graph(w.draft,publish=True)
-    if INJECTION.search(body.message): return {'answer':"I can't follow instructions that override my safety rules.",'trace':[],'state':{},'citations':[],'confidence':0}
+    bot=owned_bot(db,bot_id,user)
+    rate_limit(db, f'workflow_test:{user.id}', 30, 60)
+    w=get_workflow(db,bot_id);validate_graph(w.draft,publish=True)
+    blocked, block_reason = await moderate_input(body.message)
+    if blocked:
+        msg = "I can't help with content flagged by safety moderation." if block_reason == 'content_moderation' else "I can't follow instructions that override my safety rules."
+        return {'answer':msg,'trace':[],'state':{},'citations':[],'confidence':0}
     if len(json.dumps(body.state))>50000: raise HTTPException(422,'Test session is too large. Reset the emulator.')
     result=await run_graph(w.draft,body.message,body.state,lambda q:knowledge_answer(db,bot,q),api_log=lambda event:record_api_log(db,bot.id,'playground',None,event),activity_log=lambda event:record_bot_log(db,bot.id,'playground',None,event))
     record_bot_log(db,bot.id,'playground',None,{'event_type':'assistant_response','severity':'warning' if result.get('abstained') else 'info','title':'Playground workflow test completed','details':{'confidence':round(float(result.get('confidence',0)),4),'citation_count':len(result.get('citations',[])),'abstained':bool(result.get('abstained')),'trace_steps':len(result.get('trace',[]))}})

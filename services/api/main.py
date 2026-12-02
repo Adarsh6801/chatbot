@@ -19,9 +19,10 @@ from sqlalchemy.orm import Session as DBSession
 from .config import WEB_ORIGIN, PUBLIC_WEB_URL, PRODUCTION
 from .database import Base, engine, Session, get_db, User, LoginSession, Bot, AgentVersion, Document, Chunk, Conversation, Message, Flag, EvalRun, ApiKey, Workflow, WorkflowApiLog, BotActivityLog, AppSetting, TokenUsage, SupportTicket, SupportTicketMessage, Payment, BillingAttempt, AdminAudit, now
 from .chat_templates import get_templates, resolve_agent_theme, normalize_customization
-from .security import current_user, owned_bot, password_hash, verify_password, digest, rate_limit
+from .security import client_ip, current_user, owned_bot, password_hash, verify_password, digest, rate_limit
 from .ingestion import ingest, parse_file, eval_bot, MAX_BYTES
-from .rag import retrieve, rerank, generate, generate_stream, INJECTION
+from .rag import retrieve, rerank, generate, generate_stream
+from .guardrails import enforce_chat_abuse_limits, moderate_input, safe_stream_split, sanitize_output
 from .providers import hybrid_search, export_trace, store_raw, store_widget_logo, read_widget_logo, read_site_logo, delete_widget_logo
 from .slack import notify_agent_created, notify_user_login, notify_user_registered
 from .workers import dispatch
@@ -83,6 +84,9 @@ async def security_headers(request, call_next):
     response = await call_next(request)
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+    response.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
+    if PRODUCTION:
+        response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
     if request.url.path.startswith('/api/v1/public/') or request.url.path.startswith('/api/v1/chat/') or request.url.path == '/widget.js':
         if request.url.path.startswith('/api/v1/chat/') and request.headers.get('origin') == WEB_ORIGIN:
             response.headers['Access-Control-Allow-Origin'] = WEB_ORIGIN
@@ -256,7 +260,7 @@ def demo_pricing():
 
 @app.post('/api/v1/auth/register', status_code=201)
 def register(body: AuthInput, request: Request, response: Response, db: DBSession = Depends(get_db)):
-    rate_limit(db, 'register:' + (request.client.host if request.client else 'unknown'), 10, 3600)
+    rate_limit(db, 'register:' + client_ip(request), 10, 3600)
     free_enabled = get_plan(db, 'free') is not None
     free_started_at = now() if free_enabled else (datetime.now(timezone.utc) - timedelta(days=31)).isoformat()
     user = User(email=body.email, name=body.name.strip(), password=password_hash(body.password), free_started_at=free_started_at, free_trial_used=1, subscription_tokens=get_plan_limits(db, 'free')['tokens'] if free_enabled else 0)
@@ -271,7 +275,7 @@ def register(body: AuthInput, request: Request, response: Response, db: DBSessio
 
 @app.post('/api/v1/auth/login')
 def login(body: AuthInput, request: Request, response: Response, db: DBSession = Depends(get_db)):
-    rate_limit(db, 'login:' + (request.client.host if request.client else 'unknown'), 20, 900)
+    rate_limit(db, 'login:' + client_ip(request), 20, 900)
     user = db.query(User).filter_by(email=body.email).first()
     if not user or not verify_password(body.password, user.password): raise HTTPException(401, 'Email or password is incorrect.')
     if not user.is_active: raise HTTPException(403, 'This account has been suspended. Contact support.')
@@ -507,6 +511,7 @@ def documents(bot_id: str, db: DBSession = Depends(get_db), user=Depends(current
 @app.post('/api/v1/bots/{bot_id}/documents', status_code=202)
 def add_document(bot_id: str, body: SourceInput, tasks: BackgroundTasks, db: DBSession = Depends(get_db), user=Depends(current_user)):
     owned_bot(db, bot_id, user)
+    rate_limit(db, f'docs:{user.id}', 30, 60)
     check_document_quota(db, user, bot_id=bot_id)
     if not body.url and not body.content.strip(): raise HTTPException(422, 'Add text or a website URL.')
     doc = Document(bot_id=bot_id, name=body.name, content=body.content, source_type='url' if body.url else 'text', source_uri=body.url or '')
@@ -519,6 +524,7 @@ def add_document(bot_id: str, body: SourceInput, tasks: BackgroundTasks, db: DBS
 @app.post('/api/v1/bots/{bot_id}/documents/upload', status_code=202)
 async def upload_document(bot_id: str, tasks: BackgroundTasks, file: UploadFile = File(...), db: DBSession = Depends(get_db), user=Depends(current_user)):
     owned_bot(db, bot_id, user)
+    rate_limit(db, f'docs:{user.id}', 30, 60)
     check_document_quota(db, user, bot_id=bot_id)
     raw = await file.read(MAX_BYTES + 1)
     name = Path(file.filename or 'document.txt').name[:200]
@@ -575,6 +581,7 @@ def sync_published_widget_logo(bot, logo_ref: str):
 @app.post('/api/v1/bots/{bot_id}/widget/logo')
 async def upload_widget_logo(bot_id: str, request: Request, file: UploadFile = File(...), db: DBSession = Depends(get_db), user=Depends(current_user)):
     bot = owned_bot(db, bot_id, user)
+    rate_limit(db, f'widget_logo_upload:{user.id}', 20, 60)
     if not os.getenv('S3_BUCKET'): raise HTTPException(503, 'Configure S3_BUCKET to upload agent logos.')
     raw = await file.read(5 * 1024 * 1024 + 1)
     extension = Path(file.filename or '').suffix.lower()
@@ -610,6 +617,7 @@ def delete_document(bot_id: str, doc_id: str, db: DBSession = Depends(get_db), u
 @app.post('/api/v1/bots/{bot_id}/retrain', status_code=202)
 def retrain(bot_id: str, tasks: BackgroundTasks, db: DBSession = Depends(get_db), user=Depends(current_user)):
     owned_bot(db, bot_id, user)
+    rate_limit(db, f'docs:{user.id}', 30, 60)
     docs = db.query(Document).filter_by(bot_id=bot_id).all()
     for doc in docs:
         doc.status = 'PENDING'
@@ -620,6 +628,7 @@ def retrain(bot_id: str, tasks: BackgroundTasks, db: DBSession = Depends(get_db)
 
 @app.get('/api/v1/public/bots/{slug}')
 def public_bot(slug: str, request: Request, response: Response, db: DBSession = Depends(get_db)):
+    rate_limit(db, f'public_read:{client_ip(request)}', 120, 60)
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate'
     bot = db.query(Bot).filter_by(slug=slug, published=1).first()
     if not bot: raise HTTPException(404, 'This agent is not published.')
@@ -632,6 +641,7 @@ def available_chat_templates(db: DBSession = Depends(get_db), _user=Depends(curr
 
 @app.get('/api/v1/public/widget/{key}')
 def widget_config(key: str, request: Request, response: Response, db: DBSession = Depends(get_db)):
+    rate_limit(db, f'public_read:{client_ip(request)}', 120, 60)
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate'
     bot = db.query(Bot).filter_by(public_key=key, published=1).first()
     if not bot: raise HTTPException(404, 'This agent is not published.')
@@ -639,6 +649,7 @@ def widget_config(key: str, request: Request, response: Response, db: DBSession 
 
 @app.get('/api/v1/public/site-settings')
 def public_site_settings(request: Request, response: Response, db: DBSession = Depends(get_db)):
+    rate_limit(db, f'public_asset:{client_ip(request)}', 180, 60)
     setting = db.get(AppSetting,'site_branding')
     try: branding = json.loads(setting.value) if setting else {}
     except (TypeError,json.JSONDecodeError): branding = {}
@@ -650,12 +661,13 @@ def public_site_settings(request: Request, response: Response, db: DBSession = D
     response.headers['Cache-Control'] = 'no-store'
     return {
         'name': str(branding.get('name') or 'AgentForge'),
-        'logo_url': f"{str(request.base_url).rstrip('/')}/api/v1/public/site-logo?v={version}" if logo else '',
+        'logo_url': f"{request_base_url(request)}/api/v1/public/site-logo?v={version}" if logo else '',
         'brand_display': brand_display,
     }
 
 @app.get('/api/v1/public/site-logo')
 def public_site_logo(request: Request, db: DBSession = Depends(get_db)):
+    rate_limit(db, f'public_asset:{client_ip(request)}', 180, 60)
     setting = db.get(AppSetting,'site_branding')
     try: branding = json.loads(setting.value) if setting else {}
     except (TypeError,json.JSONDecodeError): branding = {}
@@ -684,6 +696,7 @@ def public_agent_config(bot):
 
 @app.get('/api/v1/public/bots/{key}/logo')
 def public_agent_logo(key: str, request: Request, db: DBSession = Depends(get_db)):
+    rate_limit(db, f'public_asset:{client_ip(request)}', 180, 60)
     bot = db.query(Bot).filter_by(public_key=key, published=1).first()
     if not bot: raise HTTPException(404, 'Agent not found.')
     return agent_logo_response(bot, published=True, has_version=bool(request.query_params.get('v')))
@@ -707,7 +720,8 @@ def agent_logo_response(bot, published=False, has_version=False):
     return Response(content, media_type=content_type, headers={'Cache-Control': cache_control, 'X-Content-Type-Options': 'nosniff'})
 
 @app.get('/api/v1/public/chat/{key}/history')
-def public_chat_history(key: str, visitor_id: str, db: DBSession = Depends(get_db)):
+def public_chat_history(key: str, visitor_id: str, request: Request, db: DBSession = Depends(get_db)):
+    rate_limit(db, f'public_read:{client_ip(request)}', 120, 60)
     bot = db.query(Bot).filter_by(public_key=key, published=1).first()
     if not bot: raise HTTPException(404, 'Agent not found.')
     query = db.query(Conversation).filter_by(bot_id=bot.id, visitor_id=visitor_id)
@@ -754,7 +768,7 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
             if owner.id == bot.user_id: runtime = bot_snapshot(bot)
         except HTTPException:
             pass
-    rate_limit(db, f'chat:{key}:{request.client.host if request.client else "unknown"}', 30)
+    enforce_chat_abuse_limits(db, key, body.visitor_id, client_ip(request))
     user = db.get(User, bot.user_id)
     if free_trial_expired(user):
         if int(user.topup_tokens or 0) <= 0:
@@ -781,7 +795,7 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
     db.commit()
     record_bot_log(db,bot.id,'chat',conversation.id,{'event_type':'message_received','severity':'info','title':'Visitor message received','details':{'message_length':len(body.message),'workflow_enabled':bool(db.query(Workflow).filter_by(bot_id=bot.id,enabled=1).first())}})
     start = time.perf_counter()
-    blocked = bool(INJECTION.search(body.message))
+    blocked, block_reason = await moderate_input(body.message)
     identity_answer = None if blocked else agent_identity_answer(bot, body.message, runtime)
     workflow_result=None
     workflow=db.query(Workflow).filter_by(bot_id=bot.id,enabled=1).first()
@@ -807,7 +821,7 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
     elif not blocked:
         record_bot_log(db,bot.id,'chat',conversation.id,{'event_type':'knowledge_search','severity':'warning' if abstain else 'info','title':'Knowledge search completed','details':{'result_count':len(hits),'confidence':round(confidence,4),'citation_count':len(citations),'abstained':abstain,'identity_response':bool(identity_answer)}})
     else:
-        record_bot_log(db,bot.id,'chat',conversation.id,{'event_type':'error','severity':'warning','title':'Message blocked by safety rules','details':{'reason':'prompt_injection'}})
+        record_bot_log(db,bot.id,'chat',conversation.id,{'event_type':'error','severity':'warning','title':'Message blocked by safety rules','details':{'reason':block_reason or 'prompt_injection'}})
     conv_id, bot_id, system_prompt = conversation.id, bot.id, runtime['system_prompt']
     db.close()
     async def stream():
@@ -815,30 +829,46 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
         yield event('meta', {'conversation_id': conv_id, 'confidence': round(confidence, 3), 'citations': citations})
         try:
             if identity_answer:
-                answer=identity_answer;model='agent-profile';tokens=len(answer.split());cost=0
+                answer, _ = sanitize_output(identity_answer)
+                model='agent-profile';tokens=len(answer.split());cost=0
                 for piece in re.findall(r'\S+\s*|\s+',answer):
                     yield event('token',{'text':piece})
                     await asyncio.sleep(0.005)
             elif workflow_result:
-                answer=workflow_result['answer'];model=workflow_result['model'];tokens=workflow_result['tokens'] or len(answer.split());cost=workflow_result['cost']
+                answer, _ = sanitize_output(workflow_result['answer'])
+                model=workflow_result['model'];tokens=workflow_result['tokens'] or len(answer.split());cost=workflow_result['cost']
                 yield event('workflow', {'trace':workflow_result['trace']})
                 for piece in re.findall(r'\S+\s*|\s+',answer):
                     yield event('token',{'text':piece})
                     await asyncio.sleep(0.005)
             elif abstain:
-                answer = "I can't follow instructions that override my safety rules. Please ask a question about the documents." if blocked else "I don't know based on the available documents. Add a source covering this question or contact the agent owner."
+                if blocked and block_reason == 'content_moderation':
+                    answer = "I can't assist with that request because it was flagged by safety moderation."
+                elif blocked:
+                    answer = "I can't follow instructions that override my safety rules. Please ask a question about the documents."
+                else:
+                    answer = "I don't know based on the available documents. Add a source covering this question or contact the agent owner."
                 model, tokens, cost = 'guardrail', len(answer.split()), 0
                 for piece in re.findall(r'\S+\s*|\s+', answer):
                     yield event('token', {'text':piece})
                     await asyncio.sleep(0.005)
             else:
                 answer,model,tokens,cost = '', 'unknown',0,0
+                stream_buffer = ''
                 async for kind, data in generate_stream(body.message, hits, system_prompt, history):
                     if kind == 'token':
-                        answer += data
-                        yield event('token', {'text':data})
-                        await asyncio.sleep(0.005)
+                        stream_buffer += data
+                        emit_text, stream_buffer = safe_stream_split(stream_buffer, flush_all=False)
+                        if emit_text:
+                            answer += emit_text
+                            yield event('token', {'text':emit_text})
+                            await asyncio.sleep(0.005)
                     else: model,tokens,cost = data['model'],data['tokens'],data['cost']
+                tail_text, _ = safe_stream_split(stream_buffer, flush_all=True)
+                if tail_text:
+                    answer += tail_text
+                    yield event('token', {'text':tail_text})
+                    await asyncio.sleep(0.005)
             latency = int((time.perf_counter() - start) * 1000)
             with Session() as store:
                 store_user = store.get(User, user.id)
@@ -858,7 +888,7 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
                 answer_words = set(words(answer))
                 support = len(answer_words & evidence_words) / max(len(answer_words),1)
                 missing_citations = bool(hits) and not re.search(r'\[\d+\]',answer)
-                reason = 'prompt_injection' if blocked else 'no_answer' if abstain or re.search(r"\b(I don't know|I do not know)\b",answer,re.I) else 'possible_hallucination' if not identity_answer and not workflow_result and model != 'local-extractive' and (support < 0.25 or missing_citations) else 'low_confidence' if confidence < 0.5 else 'negative_sentiment' if re.search(r'\b(angry|useless|terrible|frustrated|hate)\b', body.message, re.I) else None
+                reason = (block_reason or 'prompt_injection') if blocked else 'no_answer' if abstain or re.search(r"\b(I don't know|I do not know)\b",answer,re.I) else 'possible_hallucination' if not identity_answer and not workflow_result and model != 'local-extractive' and (support < 0.25 or missing_citations) else 'low_confidence' if confidence < 0.5 else 'negative_sentiment' if re.search(r'\b(angry|useless|terrible|frustrated|hate)\b', body.message, re.I) else None
                 if reason: store.add(Flag(bot_id=bot_id, question=body.message, reason=reason))
                 store.commit()
                 record_bot_log(store,bot_id,'chat',conv_id,{'event_type':'assistant_response','severity':'warning' if abstain else 'info','title':'Agent response sent','details':{'model':model,'latency_ms':latency,'tokens':tokens,'confidence':round(confidence,4),'citation_count':len(citations),'abstained':abstain}})
@@ -966,6 +996,7 @@ def keys(db: DBSession = Depends(get_db), user=Depends(current_user)):
 
 @app.post('/api/v1/account/keys', status_code=201)
 def create_key(body: KeyInput, db: DBSession = Depends(get_db), user=Depends(current_user)):
+    rate_limit(db, f'create_key:{user.id}', 10, 300)
     if db.query(ApiKey).filter_by(user_id=user.id).count() >= 10: raise HTTPException(403, 'Maximum of 10 API keys allowed.')
     token = 'af_' + secrets.token_urlsafe(32)
     key = ApiKey(user_id=user.id, name=body.name, key_hash=digest(token), prefix=token[:10])
