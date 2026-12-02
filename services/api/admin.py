@@ -1,5 +1,5 @@
 """Global platform administration endpoints, isolated from workspace APIs."""
-import os, json, struct, asyncio, re, hashlib
+import os, json, struct, asyncio, re, hashlib, time
 
 from fastapi import APIRouter, Depends, HTTPException, File, UploadFile, Request, Response, Query
 from pydantic import BaseModel, Field, field_validator
@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 import httpx
 from datetime import datetime, timedelta, timezone
 
-from .database import AdminAudit, AgentVersion, ApiKey, AppSetting, BillingAttempt, Bot, BotActivityLog, Chunk, Conversation, Document, DocumentationCategory, DocumentationPage, FaqItem, Flag, LoginSession, Message, Payment, SiteBotChunk, SiteBotConfig, SiteBotConversation, SiteBotKnowledge, SiteBotMessage, SiteBotWalkthrough, SitePage, SupportTicket, SupportTicketMessage, TokenUsage, User, Workflow, get_db, now, uid
+from .database import AdminAudit, AgentVersion, ApiKey, AppSetting, BillingAttempt, Bot, BotActivityLog, Chunk, Conversation, Document, DocumentationCategory, DocumentationPage, FaqItem, Flag, LoginSession, Message, Payment, SandboxAgent, SiteBotChunk, SiteBotConfig, SiteBotConversation, SiteBotKnowledge, SiteBotMessage, SiteBotWalkthrough, SitePage, SupportTicket, SupportTicketMessage, TokenUsage, User, Workflow, get_db, now, uid
+from .sandbox import ROLE_PRESETS, SANDBOX_MAX_MESSAGES, SANDBOX_OWNER_ID
 from .ingestion import MAX_BYTES, parse_file
 from .site_bot import (
     SiteBotConfigPatch,
@@ -230,15 +231,17 @@ def normalize_docs_slug(value: str) -> str:
 @router.get("/overview")
 def overview(db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     provider_status = payment_provider_status(db)
+    real_users = db.query(User).filter(User.id != SANDBOX_OWNER_ID)
     return {
-        "users": db.query(func.count(User.id)).scalar() or 0,
-        "active_users": db.query(func.count(User.id)).filter(User.is_active == 1).scalar() or 0,
-        "suspended_users": db.query(func.count(User.id)).filter(User.is_active == 0).scalar() or 0,
-        "agents": db.query(func.count(Bot.id)).scalar() or 0,
-        "published_agents": db.query(func.count(Bot.id)).filter(Bot.published == 1).scalar() or 0,
+        "users": real_users.count(),
+        "active_users": real_users.filter(User.is_active == 1).count(),
+        "suspended_users": real_users.filter(User.is_active == 0).count(),
+        "agents": db.query(func.count(Bot.id)).filter(Bot.user_id != SANDBOX_OWNER_ID).scalar() or 0,
+        "published_agents": db.query(func.count(Bot.id)).filter(Bot.user_id != SANDBOX_OWNER_ID, Bot.published == 1).scalar() or 0,
+        "sandbox_agents": db.query(func.count(SandboxAgent.id)).scalar() or 0,
         "documents": db.query(func.count(Document.id)).scalar() or 0,
         "messages": db.query(func.count(Message.id)).filter(Message.role == "user").scalar() or 0,
-        "plans": {plan: count for plan, count in db.query(User.plan, func.count(User.id)).group_by(User.plan).all()},
+        "plans": {plan: count for plan, count in db.query(User.plan, func.count(User.id)).filter(User.id != SANDBOX_OWNER_ID).group_by(User.plan).all()},
         "integrations": {
             "openai": bool(os.getenv("OPENAI_API_KEY")),
             "stripe": provider_status["stripe"]["configured"],
@@ -751,7 +754,7 @@ def admin_site_logo(request: Request, db: Session = Depends(get_db), _admin: Use
 @router.get("/users")
 def users(q: str = "", page: int = 1, limit: int = 25, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     page, limit = max(1, page), min(100, max(1, limit))
-    query = db.query(User)
+    query = db.query(User).filter(User.id != SANDBOX_OWNER_ID)
     if q.strip():
         needle = "%" + q.strip().replace("%", r"\%").replace("_", r"\_") + "%"
         query = query.filter(User.email.ilike(needle) | User.name.ilike(needle))
@@ -771,6 +774,8 @@ def users(q: str = "", page: int = 1, limit: int = 25, db: Session = Depends(get
 
 @router.get("/users/{user_id}")
 def user_detail(user_id: str, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
+    if user_id == SANDBOX_OWNER_ID:
+        raise HTTPException(404, "Account not found.")
     target = db.get(User, user_id)
     if not target:
         raise HTTPException(404, "Account not found.")
@@ -1007,7 +1012,7 @@ def revoke_user_sessions(user_id: str, db: Session = Depends(get_db), admin: Use
 @router.get("/agents")
 def agents(q: str = "", page: int = 1, limit: int = 25, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     page, limit = max(1, page), min(100, max(1, limit))
-    query = db.query(Bot, User).join(User, Bot.user_id == User.id)
+    query = db.query(Bot, User).join(User, Bot.user_id == User.id).filter(User.id != SANDBOX_OWNER_ID)
     if q.strip():
         needle = "%" + q.strip().replace("%", r"\%").replace("_", r"\_") + "%"
         query = query.filter(Bot.name.ilike(needle) | User.email.ilike(needle))
@@ -1036,6 +1041,114 @@ def update_agent(bot_id: str, body: AgentUpdate, db: Session = Depends(get_db), 
                     {"name": bot.name, "owner_email": owner.email if owner else None})
         db.commit()
     return {"ok": True, "id": bot.id, "published": bool(bot.published)}
+
+
+def _sandbox_status(sandbox: SandboxAgent, now_ts: float) -> str:
+    if sandbox.claimed_by_user_id:
+        return "claimed"
+    return "expired" if sandbox.expires_at <= now_ts else "active"
+
+
+def _serialize_admin_sandbox(db: Session, sandbox: SandboxAgent, bot: Bot, now_ts: float) -> dict:
+    doc = db.query(Document).filter_by(bot_id=bot.id).order_by(Document.created_at.asc()).first()
+    claimer = db.get(User, sandbox.claimed_by_user_id) if sandbox.claimed_by_user_id else None
+    conv_count = db.query(func.count(Conversation.id)).filter_by(bot_id=bot.id).scalar() or 0
+    role_meta = ROLE_PRESETS.get(sandbox.role, ROLE_PRESETS["company"])
+    return {
+        "id": sandbox.id,
+        "bot_id": bot.id,
+        "bot_name": bot.name,
+        "role": sandbox.role,
+        "role_label": role_meta["label"],
+        "source_label": sandbox.source_label,
+        "source_type": doc.source_type if doc else "text",
+        "source_uri": doc.source_uri if doc else "",
+        "chunk_count": doc.chunk_count if doc else 0,
+        "word_count": len((doc.content if doc else "").split()),
+        "starter_questions": list(sandbox.starter_questions or []),
+        "messages_used": sandbox.message_count,
+        "messages_limit": SANDBOX_MAX_MESSAGES,
+        "conversation_count": conv_count,
+        "status": _sandbox_status(sandbox, now_ts),
+        "claimed_by_user_id": sandbox.claimed_by_user_id,
+        "claimed_by_email": claimer.email if claimer else None,
+        "claimed_by_name": claimer.name if claimer else None,
+        "claimed_at": sandbox.claimed_at,
+        "expires_at": sandbox.expires_at,
+        "created_at": sandbox.created_at,
+    }
+
+
+@router.get("/sandboxes")
+def sandboxes(q: str = "", status: str = "all", page: int = 1, limit: int = 25, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
+    page, limit = max(1, page), min(100, max(1, limit))
+    now_ts = time.time()
+    query = db.query(SandboxAgent, Bot).join(Bot, SandboxAgent.bot_id == Bot.id)
+    if status == "active":
+        query = query.filter(SandboxAgent.claimed_by_user_id.is_(None), SandboxAgent.expires_at > now_ts)
+    elif status == "claimed":
+        query = query.filter(SandboxAgent.claimed_by_user_id.isnot(None))
+    elif status == "expired":
+        query = query.filter(SandboxAgent.claimed_by_user_id.is_(None), SandboxAgent.expires_at <= now_ts)
+    if q.strip():
+        needle = "%" + q.strip().replace("%", r"\%").replace("_", r"\_") + "%"
+        matching_doc_bots = db.query(Document.bot_id).filter(
+            Document.name.ilike(needle) | Document.source_uri.ilike(needle)
+        )
+        matching_claimers = db.query(User.id).filter(User.email.ilike(needle) | User.name.ilike(needle))
+        query = query.filter(
+            Bot.name.ilike(needle)
+            | SandboxAgent.source_label.ilike(needle)
+            | SandboxAgent.role.ilike(needle)
+            | SandboxAgent.bot_id.in_(matching_doc_bots)
+            | SandboxAgent.claimed_by_user_id.in_(matching_claimers)
+        )
+    total = query.count()
+    rows = query.order_by(SandboxAgent.created_at.desc()).offset((page - 1) * limit).limit(limit).all()
+    items = [_serialize_admin_sandbox(db, sandbox, bot, now_ts) for sandbox, bot in rows]
+    return {"items": items, "total": total, "page": page, "limit": limit}
+
+
+@router.get("/sandboxes/{sandbox_id}")
+def sandbox_detail(sandbox_id: str, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
+    sandbox = db.get(SandboxAgent, sandbox_id)
+    if not sandbox:
+        raise HTTPException(404, "Sandbox test not found.")
+    bot = db.get(Bot, sandbox.bot_id)
+    if not bot:
+        raise HTTPException(404, "Sandbox agent not found.")
+    now_ts = time.time()
+    summary = _serialize_admin_sandbox(db, sandbox, bot, now_ts)
+    docs = db.query(Document).filter_by(bot_id=bot.id).order_by(Document.created_at.asc()).all()
+    convs = db.query(Conversation).filter_by(bot_id=bot.id).order_by(Conversation.created_at.desc()).limit(50).all()
+    conv_items = []
+    for conv in convs:
+        last = db.query(Message).filter_by(conversation_id=conv.id).order_by(Message.created_at.desc()).first()
+        conv_items.append({
+            "id": conv.id,
+            "visitor_id": conv.visitor_id,
+            "created_at": conv.created_at,
+            "last_message_at": last.created_at if last else conv.created_at,
+            "last_message": last.content[:240] if last else "",
+            "message_count": db.query(func.count(Message.id)).filter_by(conversation_id=conv.id).scalar() or 0,
+        })
+    return {
+        **summary,
+        "documents": [
+            {
+                "id": d.id,
+                "name": d.name,
+                "source_type": d.source_type,
+                "source_uri": d.source_uri,
+                "status": d.status,
+                "chunk_count": d.chunk_count,
+                "content": d.content,
+                "created_at": d.created_at,
+            }
+            for d in docs
+        ],
+        "conversations": conv_items,
+    }
 
 
 @router.get("/audit")

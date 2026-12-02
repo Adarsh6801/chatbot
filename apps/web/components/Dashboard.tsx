@@ -52,7 +52,7 @@ import { useDialogs } from "@/components/Dialogs";
 import AuthGate from "@/components/AuthGate";
 import "@/components/account.css";
 import "@/components/billing-polish.css";
-import { api, API, Bot } from "@/lib/api";
+import { api, API, Bot, clearPendingSandbox, loadPendingSandbox } from "@/lib/api";
 import "@/components/workspace-polish.css";
 import "@/components/support.css";
 import "@/components/agent-widget-preview.css";
@@ -210,7 +210,37 @@ export default function Dashboard({ onAuthenticationChange }: { onAuthentication
       .finally(() => setBoot(false));
   }, []);
   useEffect(() => {
-    if (user) refresh().catch((e) => setError(e.message));
+    if (!user) return;
+    const pending = loadPendingSandbox();
+    const hasClaimParam = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("claim_sandbox") === "1";
+    if (pending || hasClaimParam) {
+      if (hasClaimParam) {
+        window.history.replaceState({}, "", window.location.pathname);
+      }
+      api<Bot>("/sandbox/claim", {
+        method: "POST",
+        body: JSON.stringify({
+          sandbox_id: pending?.sandbox_id || undefined,
+          sandbox_token: pending?.sandbox_token || undefined,
+        }),
+      })
+        .then(async (claimedBot) => {
+          clearPendingSandbox();
+          await refresh();
+          setToast("Your sandbox agent has been saved to your workspace!");
+          navigateAgent(claimedBot, "Deploy");
+        })
+        .catch((e) => {
+          clearPendingSandbox();
+          refresh().catch((err) => setError(err.message));
+          const msg = (e as Error).message;
+          if (!msg.toLowerCase().includes("not found") && !msg.toLowerCase().includes("no active sandbox")) {
+            setError(msg);
+          }
+        });
+      return;
+    }
+    refresh().catch((e) => setError(e.message));
   }, [user?.id]); // eslint-disable-line
   useEffect(() => {
     if (toast) {

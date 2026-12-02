@@ -15,6 +15,7 @@ import {
 import AntigravityLayer from "@/components/AntigravityLayer";
 import MarketingActions from "@/components/MarketingActions";
 import LandingHero from "@/components/LandingHero";
+import InstantSandboxBuilder from "@/components/InstantSandboxBuilder";
 import { SiteLogo, SiteName } from "@/components/SiteBranding";
 import "./landing.css";
 import "./marketing-nav.css";
@@ -105,6 +106,8 @@ export default function LandingPage() {
         </header>
 
         <LandingHero />
+
+        <InstantSandboxBuilder />
 
         <section className="purpose-section" aria-label="What this application does">
           <div className="purpose-grid">

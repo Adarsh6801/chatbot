@@ -248,6 +248,20 @@ class AppSetting(Base):
     value = Column(Text, nullable=False)
     updated_at = Column(String, default=now, nullable=False)
 
+class SandboxAgent(Base):
+    __tablename__ = 'sandbox_agents'
+    id = Column(String, primary_key=True, default=uid)
+    bot_id = Column(String, ForeignKey('bots.id'), nullable=False, unique=True, index=True)
+    token_hash = Column(String, nullable=False, index=True)
+    role = Column(String, nullable=False, default='company')
+    source_label = Column(String, nullable=False, default='')
+    starter_questions = Column(JSON, default=list)
+    message_count = Column(Integer, nullable=False, default=0)
+    expires_at = Column(Float, nullable=False, index=True)
+    claimed_by_user_id = Column(String, ForeignKey('users.id'), nullable=True, index=True)
+    claimed_at = Column(String, nullable=True)
+    created_at = Column(String, default=now, nullable=False)
+
 class DocumentationCategory(Base):
     __tablename__ = 'documentation_categories'
     id = Column(String, primary_key=True, default=uid)

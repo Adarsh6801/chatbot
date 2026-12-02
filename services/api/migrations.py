@@ -77,6 +77,7 @@ def _run_migrations():
         connection.execute(text('INSERT INTO schema_versions (version) VALUES (10) ON CONFLICT (version) DO NOTHING'))
         connection.execute(text('INSERT INTO schema_versions (version) VALUES (11) ON CONFLICT (version) DO NOTHING'))
         connection.execute(text('INSERT INTO schema_versions (version) VALUES (12) ON CONFLICT (version) DO NOTHING'))
+        connection.execute(text('INSERT INTO schema_versions (version) VALUES (13) ON CONFLICT (version) DO NOTHING'))
     with Session() as db:
         from .site_bot_seed import ensure_site_bot_seeded
         from .site_pages import ensure_site_pages_seeded

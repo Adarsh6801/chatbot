@@ -169,16 +169,16 @@ export default function LandingHero() {
     <AntigravityCanvas pulse={0} onWaveFrame={handleWaveFrame}/>
     <div className="hero-grid-lines" aria-hidden="true"/><div className="hero-vignette" aria-hidden="true"/>
     <div className="hero-stage">
-      <div className="hero-status-pill"><i/><b>AI SUPPORT WORKSPACE</b><span>Grounded in your documents &amp; workflows</span></div>
+      <div className="hero-status-pill"><i/><b>AI AGENT WORKSPACE</b><span>For shops, stores, products, companies &amp; individuals</span></div>
       <h1><WaveWords text="Turn your docs into" headline/><br/><em><WaveWords text="trusted answers." headline/></em></h1>
-      <p className="hero-description"><WaveWords text="Upload your PDFs, docs, or website pages, design guided conversation workflows, and launch a branded AI assistant that replies with verified citations."/></p>
+      <p className="hero-description"><WaveWords text="Drop your website link, PDF, or business notes to test a branded AI agent in 15 seconds—then add workflows and publish anywhere."/></p>
       <div className="hero-actions">
-        <Link className="hero-primary" href="/agents">Build your agent <ArrowRight size={17}/></Link>
-        <Link className="hero-secondary" href="/features">Explore features</Link>
+        <a className="hero-primary" href="#try-instant-builder">Try live in 15s <ArrowRight size={17}/></a>
+        <Link className="hero-secondary" href="/agents">Open workspace</Link>
       </div>
       <div className="hero-subproof">
-        <span><CheckCircle2 size={15}/> Replies backed by your sources</span>
-        <span><CheckCircle2 size={15}/> Visual workflow &amp; API builder</span>
+        <span><CheckCircle2 size={15}/> No signup required to test</span>
+        <span><CheckCircle2 size={15}/> Replies cited from your sources</span>
         <span><CheckCircle2 size={15}/> Shareable link &amp; site widget</span>
       </div>
     </div>

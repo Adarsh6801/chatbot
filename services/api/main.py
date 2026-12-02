@@ -17,8 +17,9 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DBSession
 from .config import WEB_ORIGIN, PUBLIC_WEB_URL, PRODUCTION
-from .database import Base, engine, Session, get_db, User, LoginSession, Bot, AgentVersion, Document, Chunk, Conversation, Message, Flag, EvalRun, ApiKey, Workflow, WorkflowApiLog, BotActivityLog, AppSetting, TokenUsage, SupportTicket, SupportTicketMessage, Payment, BillingAttempt, AdminAudit, now
+from .database import Base, engine, Session, get_db, User, LoginSession, Bot, AgentVersion, Document, Chunk, Conversation, Message, Flag, EvalRun, ApiKey, Workflow, WorkflowApiLog, BotActivityLog, AppSetting, TokenUsage, SupportTicket, SupportTicketMessage, Payment, BillingAttempt, AdminAudit, SandboxAgent, now
 from .chat_templates import get_templates, resolve_agent_theme, normalize_customization
+from .chat_runtime import agent_identity_answer, create_chat_stream_response
 from .security import client_ip, current_user, owned_bot, password_hash, verify_password, digest, rate_limit
 from .ingestion import ingest, parse_file, eval_bot, MAX_BYTES
 from .rag import retrieve, rerank, generate, generate_stream
@@ -63,11 +64,13 @@ from .support import router as support_router
 app.include_router(support_router)
 from .billing import router as billing_router
 app.include_router(billing_router)
+from .sandbox import router as sandbox_router
+app.include_router(sandbox_router)
 from .payment_settings import get_payment_provider, payment_provider_status
 from .plan_catalog import get_plan_limits, get_plan_catalog, get_plan
 ADMIN_WEB_ORIGIN = os.getenv('ADMIN_WEB_ORIGIN', 'http://localhost:3001')
 TRUSTED_WEB_ORIGINS = [WEB_ORIGIN, ADMIN_WEB_ORIGIN]
-app.add_middleware(CORSMiddleware, allow_origins=TRUSTED_WEB_ORIGINS, allow_credentials=True, allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], allow_headers=['Content-Type', 'Authorization', 'X-AgentForge-Client'])
+app.add_middleware(CORSMiddleware, allow_origins=TRUSTED_WEB_ORIGINS, allow_credentials=True, allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], allow_headers=['Content-Type', 'Authorization', 'X-AgentForge-Client', 'X-Sandbox-Token'])
 
 @app.middleware('http')
 async def security_headers(request, call_next):
@@ -319,7 +322,7 @@ def _delete_bots_data(db: DBSession, bots: list[Bot], delete_token_usage: bool =
             db.query(TokenUsage).filter(TokenUsage.message_id.in_(msg_ids)).delete(synchronize_session=False)
         else:
             db.query(TokenUsage).filter(TokenUsage.message_id.in_(msg_ids)).update({TokenUsage.message_id: None}, synchronize_session=False)
-    for model in (Message, WorkflowApiLog, BotActivityLog, Flag, EvalRun, Chunk, Document, Conversation, AgentVersion, Workflow):
+    for model in (SandboxAgent, Message, WorkflowApiLog, BotActivityLog, Flag, EvalRun, Chunk, Document, Conversation, AgentVersion, Workflow):
         db.query(model).filter(model.bot_id.in_(bot_ids)).delete(synchronize_session=False)
     db.query(Bot).filter(Bot.id.in_(bot_ids)).delete(synchronize_session=False)
 
@@ -741,18 +744,6 @@ def public_chat_history(key: str, visitor_id: str, request: Request, db: DBSessi
 def chat_options(key: str):
     return Response(headers={'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type'})
 
-AGENT_IDENTITY_QUESTION = re.compile(r"\b(?:who\s+are\s+you|what\s+is\s+your\s+name|what's\s+your\s+name|what\s+are\s+you|introduce\s+yourself|tell\s+me\s+about\s+yourself|what\s+do\s+you\s+do|what\s+can\s+you\s+(?:do|help\s+with))\b", re.I)
-
-def agent_identity_answer(bot, message, runtime=None):
-    if not AGENT_IDENTITY_QUESTION.search(message): return None
-    name = ((runtime or {}).get('name') if runtime and 'name' in runtime else bot.name) or 'this assistant'
-    description = (runtime.get('description', bot.description) if runtime else bot.description) or ''
-    name = name.strip()
-    description = description.strip()
-    if description:
-        return f"I'm {name}, an AI assistant. {description}"
-    return f"I'm {name}, an AI assistant. I answer questions using the knowledge sources connected to this agent."
-
 @app.post('/api/v1/chat/{key}')
 async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depends(get_db)):
     bot = db.query(Bot).filter_by(public_key=key).first()
@@ -821,82 +812,27 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
         record_bot_log(db,bot.id,'chat',conversation.id,{'event_type':'error','severity':'warning','title':'Message blocked by safety rules','details':{'reason':block_reason or 'prompt_injection'}})
     conv_id, bot_id, system_prompt = conversation.id, bot.id, runtime['system_prompt']
     db.close()
-    async def stream():
-        def event(kind, data): return f'event: {kind}\ndata: {json.dumps(data)}\n\n'
-        yield event('meta', {'conversation_id': conv_id, 'confidence': round(confidence, 3), 'citations': citations})
-        try:
-            if identity_answer:
-                answer, _ = sanitize_output(identity_answer)
-                model='agent-profile';tokens=len(answer.split());cost=0
-                for piece in re.findall(r'\S+\s*|\s+',answer):
-                    yield event('token',{'text':piece})
-                    await asyncio.sleep(0.005)
-            elif workflow_result:
-                answer, _ = sanitize_output(workflow_result['answer'])
-                model=workflow_result['model'];tokens=workflow_result['tokens'] or len(answer.split());cost=workflow_result['cost']
-                yield event('workflow', {'trace':workflow_result['trace']})
-                for piece in re.findall(r'\S+\s*|\s+',answer):
-                    yield event('token',{'text':piece})
-                    await asyncio.sleep(0.005)
-            elif abstain:
-                if blocked and block_reason == 'content_moderation':
-                    answer = "I can't assist with that request because it was flagged by safety moderation."
-                elif blocked:
-                    answer = "I can't follow instructions that override my safety rules. Please ask a question about the documents."
-                else:
-                    answer = "I don't know based on the available documents. Add a source covering this question or contact the agent owner."
-                model, tokens, cost = 'guardrail', len(answer.split()), 0
-                for piece in re.findall(r'\S+\s*|\s+', answer):
-                    yield event('token', {'text':piece})
-                    await asyncio.sleep(0.005)
-            else:
-                answer,model,tokens,cost = '', 'unknown',0,0
-                stream_buffer = ''
-                async for kind, data in generate_stream(body.message, hits, system_prompt, history):
-                    if kind == 'token':
-                        stream_buffer += data
-                        emit_text, stream_buffer = safe_stream_split(stream_buffer, flush_all=False)
-                        if emit_text:
-                            answer += emit_text
-                            yield event('token', {'text':emit_text})
-                            await asyncio.sleep(0.005)
-                    else: model,tokens,cost = data['model'],data['tokens'],data['cost']
-                tail_text, _ = safe_stream_split(stream_buffer, flush_all=True)
-                if tail_text:
-                    answer += tail_text
-                    yield event('token', {'text':tail_text})
-                    await asyncio.sleep(0.005)
-            latency = int((time.perf_counter() - start) * 1000)
-            with Session() as store:
-                store_user = store.get(User, user.id)
-                stored = Message(bot_id=bot_id, conversation_id=conv_id, role='assistant', content=answer, citations=citations, confidence=confidence, tokens=tokens, cost_cents=cost, latency_ms=latency, trace={'model': model, 'abstained': abstain, 'blocked': blocked,'workflow':workflow_result['trace'] if workflow_result else [], 'retrieval': [{'chunk_id': h['chunk'].id, 'bm25': h['bm25'], 'cosine': h['cosine'], 'confidence': h['confidence']} for h in hits]})
-                store.add(stored)
-                store.flush()
-                remaining = max(0, int(tokens or 0))
-                available_subscription = 0 if free_trial_expired(store_user) else store_user.subscription_tokens
-                from_subscription = min(available_subscription, remaining)
-                store_user.subscription_tokens = max(0, store_user.subscription_tokens - from_subscription)
-                from_topup = remaining - from_subscription
-                store_user.topup_tokens = max(0, store_user.topup_tokens - from_topup)
-                if remaining:
-                    store.add(TokenUsage(user_id=user.id, message_id=stored.id, tokens=remaining, subscription_tokens=from_subscription, topup_tokens=from_topup, source='subscription' if from_topup == 0 else 'topup' if from_subscription == 0 else 'subscription+topup'))
-                from .rag import words
-                evidence_words = set(words(' '.join(h['chunk'].content for h in hits)))
-                answer_words = set(words(answer))
-                support = len(answer_words & evidence_words) / max(len(answer_words),1)
-                missing_citations = bool(hits) and not re.search(r'\[\d+\]',answer)
-                reason = (block_reason or 'prompt_injection') if blocked else 'no_answer' if abstain or re.search(r"\b(I don't know|I do not know)\b",answer,re.I) else 'possible_hallucination' if not identity_answer and not workflow_result and model != 'local-extractive' and (support < 0.25 or missing_citations) else 'low_confidence' if confidence < 0.5 else 'negative_sentiment' if re.search(r'\b(angry|useless|terrible|frustrated|hate)\b', body.message, re.I) else None
-                if reason: store.add(Flag(bot_id=bot_id, question=body.message, reason=reason))
-                store.commit()
-                record_bot_log(store,bot_id,'chat',conv_id,{'event_type':'assistant_response','severity':'warning' if abstain else 'info','title':'Agent response sent','details':{'model':model,'latency_ms':latency,'tokens':tokens,'confidence':round(confidence,4),'citation_count':len(citations),'abstained':abstain}})
-                trace_id = stored.id
-            await export_trace(trace_id, bot_id, body.message, answer, {'model':model,'tokens':tokens,'cost_cents':cost,'latency_ms':latency,'confidence':confidence,'abstained':abstain})
-            yield event('done', {'tokens': tokens, 'cost_cents': cost, 'latency_ms': latency, 'model': model, 'abstained': abstain})
-        except Exception as error:
-            with Session() as log_db:
-                record_bot_log(log_db,bot_id,'chat',conv_id,{'event_type':'error','severity':'error','title':'Chat response failed','details':{'error_type':type(error).__name__}})
-            yield event('error', {'message': 'The response could not be completed. Please try again.'})
-    return StreamingResponse(stream(), media_type='text/event-stream', headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+    return create_chat_stream_response(
+        bot_id=bot_id,
+        conv_id=conv_id,
+        user_message_text=body.message,
+        system_prompt=system_prompt,
+        hits=hits,
+        history=history,
+        confidence=confidence,
+        citations=citations,
+        abstain=abstain,
+        blocked=blocked,
+        block_reason=block_reason,
+        identity_answer=identity_answer,
+        start_perf=start,
+        record_bot_log=record_bot_log,
+        workflow_result=workflow_result,
+        billing_user_id=user.id,
+        free_trial_expired_fn=free_trial_expired,
+        record_flags=True,
+        export_langfuse=True,
+    )
 
 import httpx
 

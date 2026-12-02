@@ -25,11 +25,13 @@ def recover_jobs():
 @celery.task(name='agentforge.cleanup_api_logs')
 def cleanup_api_logs():
     from .database import Session, WorkflowApiLog, BotActivityLog
+    from .sandbox import prune_expired_sandboxes
     cutoff=(datetime.now(timezone.utc)-timedelta(hours=24)).isoformat()
     with Session() as db:
         db.query(WorkflowApiLog).filter(WorkflowApiLog.created_at < cutoff).delete(synchronize_session=False)
         db.query(BotActivityLog).filter(BotActivityLog.created_at < cutoff).delete(synchronize_session=False)
         db.commit()
+        prune_expired_sandboxes(db, limit=50)
 
 def dispatch(tasks, document_id):
     if os.getenv('REDIS_URL'):
