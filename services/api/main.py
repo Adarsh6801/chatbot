@@ -426,6 +426,8 @@ def update_bot(bot_id: str, body: BotUpdate, db: DBSession = Depends(get_db), us
         raise HTTPException(422, 'Uploaded logo must belong to this agent.')
     for key, value in updates.items():
         if value is not None: setattr(bot, key, value)
+    if 'widget_config' in updates and publish_requested is None:
+        sync_published_widget_logo(bot, requested_logo)
     if publish_requested is True:
         publish_agent_snapshot(db, bot, user.id)
     elif publish_requested is False:
@@ -549,6 +551,27 @@ LOGO_TYPES = {
     '.gif': ('image/gif', lambda raw: raw.startswith((b'GIF87a', b'GIF89a'))),
 }
 
+def widget_logo_version(logo_ref: str) -> str:
+    return hashlib.sha256(logo_ref.encode()).hexdigest()[:12] if logo_ref else ''
+
+def request_base_url(request: Request) -> str:
+    base = str(request.base_url).rstrip('/')
+    proto = request.headers.get('x-forwarded-proto', '').split(',')[0].strip().lower()
+    host = request.headers.get('x-forwarded-host', '').split(',')[0].strip()
+    if host and proto in ('http', 'https'):
+        return f'{proto}://{host}'
+    if proto == 'https' and base.startswith('http://'):
+        return 'https://' + base[len('http://'):]
+    return base
+
+def sync_published_widget_logo(bot, logo_ref: str):
+    if bot.published and isinstance(bot.published_config, dict):
+        pub_cfg = dict(bot.published_config)
+        pub_widget = dict(pub_cfg.get('widget_config') or {})
+        pub_widget['logo'] = logo_ref
+        pub_cfg['widget_config'] = pub_widget
+        bot.published_config = pub_cfg
+
 @app.post('/api/v1/bots/{bot_id}/widget/logo')
 async def upload_widget_logo(bot_id: str, request: Request, file: UploadFile = File(...), db: DBSession = Depends(get_db), user=Depends(current_user)):
     bot = owned_bot(db, bot_id, user)
@@ -564,8 +587,10 @@ async def upload_widget_logo(bot_id: str, request: Request, file: UploadFile = F
         logging.getLogger('agentforge').exception('Agent logo upload failed for %s', bot.id)
         raise HTTPException(502, 'Logo upload failed. Check the S3 connection and try again.')
     bot.widget_config = dict(bot.widget_config or {}) | {'logo': logo_ref}
+    sync_published_widget_logo(bot, logo_ref)
     db.commit()
-    logo_url = str(request.base_url).rstrip('/') + f'/api/v1/bots/{bot.id}/widget/logo'
+    version = widget_logo_version(logo_ref)
+    logo_url = request_base_url(request) + f'/api/v1/bots/{bot.id}/widget/logo?v={version}'
     return {'logo': logo_ref, 'logo_url': logo_url}
 
 @app.delete('/api/v1/bots/{bot_id}/documents/{doc_id}')
@@ -648,24 +673,26 @@ def public_widget_config(bot, request, db):
     config = dict(public_agent_config(bot).get('widget_config') or {})
     theme, _template = resolve_agent_theme(db, config)
     config['chat_theme'] = theme
-    if str(config.get('logo', '')).startswith('s3://'):
-        config['logo'] = str(request.base_url).rstrip('/') + f'/api/v1/public/bots/{bot.public_key}/logo'
+    logo = str(config.get('logo', ''))
+    if logo.startswith('s3://'):
+        version = widget_logo_version(logo)
+        config['logo'] = request_base_url(request) + f'/api/v1/public/bots/{bot.public_key}/logo?v={version}'
     return config
 
 def public_agent_config(bot):
     return bot.published_config if bot.published and bot.published_config else bot_snapshot(bot)
 
 @app.get('/api/v1/public/bots/{key}/logo')
-def public_agent_logo(key: str, db: DBSession = Depends(get_db)):
+def public_agent_logo(key: str, request: Request, db: DBSession = Depends(get_db)):
     bot = db.query(Bot).filter_by(public_key=key, published=1).first()
     if not bot: raise HTTPException(404, 'Agent not found.')
-    return agent_logo_response(bot, published=True)
+    return agent_logo_response(bot, published=True, has_version=bool(request.query_params.get('v')))
 
 @app.get('/api/v1/bots/{bot_id}/widget/logo')
-def owner_agent_logo(bot_id: str, db: DBSession = Depends(get_db), user=Depends(current_user)):
-    return agent_logo_response(owned_bot(db, bot_id, user))
+def owner_agent_logo(bot_id: str, request: Request, db: DBSession = Depends(get_db), user=Depends(current_user)):
+    return agent_logo_response(owned_bot(db, bot_id, user), has_version=bool(request.query_params.get('v')))
 
-def agent_logo_response(bot, published=False):
+def agent_logo_response(bot, published=False, has_version=False):
     source = public_agent_config(bot) if published else bot_snapshot(bot)
     logo = str((source.get('widget_config') or {}).get('logo', ''))
     expected_prefix = f"s3://{os.getenv('S3_BUCKET', '')}/agent-assets/{bot.id}/logos/"
@@ -676,7 +703,8 @@ def agent_logo_response(bot, published=False):
         logging.getLogger('agentforge').exception('Agent logo could not be loaded for %s', bot.id)
         raise HTTPException(502, 'Logo storage is unavailable.')
     if content_type not in {kind[0] for kind in LOGO_TYPES.values()}: raise HTTPException(404, 'Logo not found.')
-    return Response(content, media_type=content_type, headers={'Cache-Control': ('public' if published else 'private') + ', max-age=3600', 'X-Content-Type-Options': 'nosniff'})
+    cache_control = (('public' if published else 'private') + ', max-age=3600') if has_version else 'no-cache, must-revalidate'
+    return Response(content, media_type=content_type, headers={'Cache-Control': cache_control, 'X-Content-Type-Options': 'nosniff'})
 
 @app.get('/api/v1/public/chat/{key}/history')
 def public_chat_history(key: str, visitor_id: str, db: DBSession = Depends(get_db)):

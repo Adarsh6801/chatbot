@@ -146,3 +146,75 @@ def test_unconfigured_billing_does_not_upgrade(owner):
     assert owner.post('/api/v1/billing/checkout',json={'plan':'pro'}).status_code==503
     assert owner.get('/api/v1/auth/me').json()['plan']=='free'
     assert owner.post('/api/v1/webhooks/stripe',content=b'{}').status_code==503
+
+
+def test_widget_logo_upload_and_cache_busted_urls(owner, bot, monkeypatch):
+    monkeypatch.setenv('S3_BUCKET', 'test-agent-logos')
+    stored = {}
+    counter = {'n': 0}
+
+    def fake_store_widget_logo(bot_id, extension, raw, content_type):
+        counter['n'] += 1
+        uri = f"s3://test-agent-logos/agent-assets/{bot_id}/logos/logo-{counter['n']}.{extension}"
+        stored[uri] = (raw, content_type)
+        return uri
+
+    def fake_read_widget_logo(uri):
+        return stored[uri]
+
+    monkeypatch.setattr('services.api.main.store_widget_logo', fake_store_widget_logo)
+    monkeypatch.setattr('services.api.main.read_widget_logo', fake_read_widget_logo)
+
+    png_one = b'\x89PNG\r\n\x1a\nfirst-cropped-logo'
+    png_two = b'\x89PNG\r\n\x1a\nsecond-cropped-logo'
+
+    up1 = owner.post(f'/api/v1/bots/{bot["id"]}/widget/logo', files={'file': ('agent-logo.png', png_one, 'image/png')})
+    assert up1.status_code == 200, up1.text
+    body1 = up1.json()
+    assert body1['logo'].startswith(f"s3://test-agent-logos/agent-assets/{bot['id']}/logos/")
+    assert '?v=' in body1['logo_url']
+
+    fetched_bot = owner.get(f'/api/v1/bots/{bot["id"]}').json()
+    assert fetched_bot['widget_config']['logo'] == body1['logo']
+
+    path1 = body1['logo_url'].replace(str(owner.base_url), '')
+    img1 = owner.get(path1)
+    assert img1.status_code == 200 and img1.content == png_one
+    assert 'max-age=3600' in img1.headers['cache-control']
+
+    no_v = owner.get(f'/api/v1/bots/{bot["id"]}/widget/logo')
+    assert no_v.status_code == 200 and 'no-cache' in no_v.headers['cache-control']
+
+    up2 = owner.post(f'/api/v1/bots/{bot["id"]}/widget/logo', files={'file': ('agent-logo.png', png_two, 'image/png')})
+    assert up2.status_code == 200
+    body2 = up2.json()
+    assert body2['logo_url'] != body1['logo_url']
+    img2 = owner.get(body2['logo_url'].replace(str(owner.base_url), ''))
+    assert img2.status_code == 200 and img2.content == png_two
+
+    pub_patch = owner.patch(f'/api/v1/bots/{bot["id"]}', json={'published': True})
+    assert pub_patch.status_code == 200
+    pub_info = owner.get(f'/api/v1/public/bots/{bot["slug"]}').json()
+    pub_logo_url = pub_info['widget_config']['logo']
+    assert f'/api/v1/public/bots/{bot["public_key"]}/logo?v=' in pub_logo_url
+    pub_img = owner.get(pub_logo_url.replace(str(owner.base_url), ''))
+    assert pub_img.status_code == 200 and pub_img.content == png_two
+
+    png_three = b'\x89PNG\r\n\x1a\nthird-cropped-logo'
+    up3 = owner.post(f'/api/v1/bots/{bot["id"]}/widget/logo', files={'file': ('agent-logo.png', png_three, 'image/png')})
+    assert up3.status_code == 200
+    pub_after_upload = owner.get(f'/api/v1/public/bots/{bot["slug"]}').json()
+    pub_logo_url_3 = pub_after_upload['widget_config']['logo']
+    assert pub_logo_url_3 != pub_logo_url
+    pub_img_3 = owner.get(pub_logo_url_3.replace(str(owner.base_url), ''))
+    assert pub_img_3.status_code == 200 and pub_img_3.content == png_three
+
+    forwarded = owner.get(
+        f'/api/v1/public/bots/{bot["slug"]}',
+        headers={'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'chat.example.com'},
+    ).json()
+    assert forwarded['widget_config']['logo'].startswith(f'https://chat.example.com/api/v1/public/bots/{bot["public_key"]}/logo?v=')
+
+    removed = owner.patch(f'/api/v1/bots/{bot["id"]}', json={'widget_config': {**fetched_bot['widget_config'], 'logo': ''}})
+    assert removed.status_code == 200
+    assert owner.get(f'/api/v1/public/bots/{bot["slug"]}').json()['widget_config']['logo'] == ''

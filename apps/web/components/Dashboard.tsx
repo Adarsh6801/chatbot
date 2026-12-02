@@ -44,6 +44,7 @@ import {
   Zap,
 } from "lucide-react";
 import Chat from "@/components/Chat";
+import LogoCropModal from "@/components/LogoCropModal";
 import WorkflowStudio from "@/components/WorkflowStudio";
 import SupportCenter from "@/components/SupportCenter";
 import AccountProfile, { UserProfile } from "@/components/AccountProfile";
@@ -89,6 +90,16 @@ const sectionPaths: Record<Section, string> = {
 };
 const demoText = `AgentForge helps teams build support agents grounded in their own documents. You can upload PDF, DOCX, text, and Markdown files or import a public website page. Each answer includes citations so visitors can check its evidence.\n\nThe Free plan includes 1 agent, 10 documents, and 100,000 tokens for 30 days. The Pro plan includes 10 agents, 100 documents, and 10 million tokens per billing period. The Team plan includes 50 agents, 500 documents, and 50 million tokens per billing period.\n\nTo install your agent on a website, publish it from the Deploy tab, copy the embed script, and paste it before the closing body tag. You can also share the hosted chat link. Customize the greeting, accent color, and widget position from Settings.\n\nIf an agent cannot find an answer in its documents, it says it does not know and flags the question. Open Improve, write a verified answer, and save it to train the agent on the missing information.\n\nFor help, contact your AgentForge workspace administrator. Documents remain scoped to their agent and owner. The local demo uses extractive answers and does not send your documents to an AI provider unless an OpenAI API key is configured.`;
 const defaultChatTheme = {layout:'classic',accent_color:'#d6ff63',surface_color:'#ffffff',text_color:'#252b25',muted_color:'#858b80',header_subtitle:'Grounded in your knowledge',welcome_title:'Your answers start here.',suggested_prompt:'What can you help me with?',footer_text:'Answers include source evidence',corner_radius:16,show_header:true,show_avatar:true,show_header_subtitle:true,show_new_chat:true,show_welcome:true,show_welcome_icon:true,show_suggestion:true,show_citations:true,show_footer:true};
+
+function widgetLogoUrl(botId: string, logo?: string) {
+  const ref = (logo || "").trim();
+  if (!ref) return "";
+  if (ref.startsWith("s3://")) {
+    const version = ref.split("/").pop() || ref;
+    return `${API}/api/v1/bots/${botId}/widget/logo?v=${encodeURIComponent(version)}`;
+  }
+  return ref;
+}
 
 export default function Dashboard({ onAuthenticationChange }: { onAuthenticationChange?: (signedIn: boolean) => void }) {
   const pathname = usePathname();
@@ -949,8 +960,8 @@ function AgentDetail({
   const [visitorConversations, setVisitorConversations] = useState<any[] | null>(null);
   const [visitorLoading, setVisitorLoading] = useState(false);
   const [logoRef, setLogoRef] = useState(bot.widget_config.logo || "");
-  const [logoUrlInput, setLogoUrlInput] = useState((bot.widget_config.logo || "").startsWith("https://") ? bot.widget_config.logo : "");
-  const [logoPreview, setLogoPreview] = useState((bot.widget_config.logo || "").startsWith("s3://") ? `${API}/api/v1/bots/${bot.id}/widget/logo` : bot.widget_config.logo || "");
+  const [logoPreview, setLogoPreview] = useState(() => widgetLogoUrl(bot.id, bot.widget_config.logo));
+  const [cropLogoFile, setCropLogoFile] = useState<File | null>(null);
   const [logoUploading, setLogoUploading] = useState(false);
   const [logoUploadError, setLogoUploadError] = useState("");
   const [widgetPreview, setWidgetPreview] = useState(() => ({name:bot.name, greeting:bot.widget_config.greeting, color:bot.widget_config.color, position:bot.widget_config.position, launcherIcon:bot.widget_config.launcher_icon || "sparkle"}));
@@ -1003,13 +1014,12 @@ function AgentDetail({
   useEffect(() => {
     const ref = bot.widget_config.logo || "";
     setLogoRef(ref);
-    setLogoUrlInput(ref.startsWith("https://") ? ref : "");
-    setLogoPreview(ref.startsWith("s3://") ? `${API}/api/v1/bots/${bot.id}/widget/logo` : ref);
+    setLogoPreview(widgetLogoUrl(bot.id, ref));
   }, [bot.id, bot.widget_config.logo]);
   useEffect(() => {
     setWidgetPreview({name:bot.name, greeting:bot.widget_config.greeting, color:bot.widget_config.color, position:bot.widget_config.position, launcherIcon:bot.widget_config.launcher_icon || "sparkle"});
   }, [bot.id, bot.name, bot.widget_config.greeting, bot.widget_config.color, bot.widget_config.position, bot.widget_config.launcher_icon]);
-  useEffect(() => {setVersionHistoryOpen(false);setAgentVersions([]);setSelectedVersionId("");setVersionError("");}, [bot.id]);
+  useEffect(() => {setVersionHistoryOpen(false);setAgentVersions([]);setSelectedVersionId("");setVersionError("");setCropLogoFile(null);setLogoUploadError("");}, [bot.id]);
   useEffect(() => {
     load();
   }, [tab, page]); // eslint-disable-line
@@ -1063,8 +1073,29 @@ function AgentDetail({
     },bot.published?"Published a new major version.":"Your agent is live.");
   }
   async function saveShareableTemplate() {
-    const widget_config={color:bot.widget_config.color,greeting:bot.widget_config.greeting,position:bot.widget_config.position,logo:logoUrlInput.trim()||logoRef,launcher_icon:bot.widget_config.launcher_icon||"sparkle",chat_template_id:chatTemplateId,chat_customization:chatCustomization};
+    const widget_config={color:bot.widget_config.color,greeting:bot.widget_config.greeting,position:bot.widget_config.position,logo:logoRef,launcher_icon:bot.widget_config.launcher_icon||"sparkle",chat_template_id:chatTemplateId,chat_customization:chatCustomization};
     await action(() => api(base, {method:"PATCH", body:JSON.stringify({widget_config,...(bot.published?{published:true}:{})})}), bot.published?"Shareable chat appearance saved and published.":"Shareable chat appearance saved. Publish the agent to make its link live.");
+  }
+  async function uploadCroppedLogo(blob: Blob) {
+    setLogoUploadError("");
+    setLogoUploading(true);
+    const body = new FormData();
+    body.append("file", new File([blob], "agent-logo.png", { type: "image/png" }));
+    try {
+      const result = await api<{ logo: string; logo_url: string }>(base + "/widget/logo", {
+        method: "POST",
+        body,
+      });
+      setLogoRef(result.logo);
+      setLogoPreview(widgetLogoUrl(bot.id, result.logo));
+      setCropLogoFile(null);
+      await refresh();
+      notify("Logo cropped and uploaded to S3.");
+    } catch (error) {
+      setLogoUploadError((error as Error).message);
+    } finally {
+      setLogoUploading(false);
+    }
   }
   async function restoreMajorVersion(version: any) {
     if (version.kind !== "major") return;
@@ -1104,7 +1135,7 @@ function AgentDetail({
           name={bot.name}
           greeting={bot.widget_config.greeting}
           color={bot.widget_config.color}
-          logo={bot.widget_config.logo?.startsWith("s3://") ? `${API}/api/v1/bots/${bot.id}/widget/logo` : bot.widget_config.logo}
+          logo={widgetLogoUrl(bot.id, bot.widget_config.logo)}
           onDone={() => {
             refresh().catch(() => {});
           }}
@@ -1577,35 +1608,36 @@ function AgentDetail({
   }
   if (tab === "Settings")
     return (
-      <form
-        className="panel settings-panel"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const form = new FormData(e.currentTarget);
-          action(
-            () =>
-              api(base, {
-                method: "PATCH",
-                body: JSON.stringify({
-                  name: form.get("name"),
-                  description: form.get("description"),
-                  system_prompt: form.get("prompt"),
-                  threshold: Number(form.get("threshold")),
-                  widget_config: {
-                    color: form.get("color"),
-                    greeting: form.get("greeting"),
-                    position: form.get("position"),
-                    logo: logoUrlInput.trim() || logoRef,
-                    launcher_icon: form.get("launcher_icon"),
-                    chat_template_id: chatTemplateId,
-                    chat_customization: chatCustomization,
-                  },
+      <>
+        <form
+          className="panel settings-panel"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const form = new FormData(e.currentTarget);
+            action(
+              () =>
+                api(base, {
+                  method: "PATCH",
+                  body: JSON.stringify({
+                    name: form.get("name"),
+                    description: form.get("description"),
+                    system_prompt: form.get("prompt"),
+                    threshold: Number(form.get("threshold")),
+                    widget_config: {
+                      color: form.get("color"),
+                      greeting: form.get("greeting"),
+                      position: form.get("position"),
+                      logo: logoRef,
+                      launcher_icon: form.get("launcher_icon"),
+                      chat_template_id: chatTemplateId,
+                      chat_customization: chatCustomization,
+                    },
+                  }),
                 }),
-              }),
-            "Agent settings saved.",
-          );
-        }}
-      >
+              "Agent settings saved.",
+            );
+          }}
+        >
         <h2>Make it yours</h2>
         <div className="form-grid">
           <label>
@@ -1675,36 +1707,58 @@ function AgentDetail({
             </select>
           </label>
         </div>
-        <label>
-          Logo URL (optional)
-          <input
-            name="logo_url"
-            type="url"
-            value={logoUrlInput}
-            onChange={(event) => {setLogoUrlInput(event.target.value);setLogoRef("");setLogoPreview(event.target.value);}}
-            placeholder="https://example.com/logo.png"
-          />
-          <small>Or upload a PNG, JPG, WEBP, or GIF image (up to 5 MB). Uploads are stored in your configured S3 bucket.</small>
-        </label>
-        <div className="widget-logo-upload">
-          <label className="secondary logo-upload-button">
-            {logoUploading ? "Uploading logo…" : "Upload logo to S3"}
-            <input type="file" accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif" disabled={logoUploading || busy} onChange={async (event) => {
-              const input = event.currentTarget;
-              const file = input.files?.[0];
-              if (!file) return;
-              setLogoUploadError("");
-              setLogoUploading(true);
-              const body = new FormData(); body.append("file", file);
-              try {
-                const result = await api<{logo:string;logo_url:string}>(base + "/widget/logo", {method:"POST", body});
-                setLogoRef(result.logo); setLogoUrlInput(""); setLogoPreview(result.logo_url); notify("Logo uploaded to S3.");
-              } catch (error) { setLogoUploadError((error as Error).message); }
-              finally { setLogoUploading(false); input.value = ""; }
-            }}/>
-          </label>
-          {logoPreview && <div className="widget-logo-preview"><img src={logoPreview} alt="Agent chat logo preview"/><button type="button" className="danger" onClick={() => {setLogoRef("");setLogoUrlInput("");setLogoPreview("");}}>Remove logo</button></div>}
-          {logoUploadError && <div className="error" role="alert">{logoUploadError}</div>}
+        <div className="widget-logo-field">
+          <span className="widget-logo-label">Agent logo</span>
+          <div className="widget-logo-upload">
+            <label className="secondary logo-upload-button">
+              <Upload size={14} />
+              {logoUploading ? "Uploading logo…" : logoPreview ? "Change logo" : "Upload logo to S3"}
+              <input
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
+                disabled={logoUploading || busy}
+                onChange={(event) => {
+                  const input = event.currentTarget;
+                  const file = input.files?.[0];
+                  input.value = "";
+                  if (!file) return;
+                  if (file.size > 15 * 1024 * 1024) {
+                    setLogoUploadError("Choose an image under 15 MB.");
+                    return;
+                  }
+                  setLogoUploadError("");
+                  setCropLogoFile(file);
+                }}
+              />
+            </label>
+            {logoPreview && (
+              <div className="widget-logo-preview">
+                <img src={logoPreview} alt="Agent chat logo preview" />
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => {
+                    setLogoRef("");
+                    setLogoPreview("");
+                    setLogoUploadError("");
+                  }}
+                >
+                  Remove logo
+                </button>
+              </div>
+            )}
+          </div>
+          <small className="widget-logo-help">
+            Upload a PNG, JPG, WEBP, or GIF image. You can crop and frame it as a square PNG before uploading to S3.
+          </small>
+          {!logoRef && Boolean(bot.widget_config.logo) && (
+            <small className="widget-logo-help">Logo removal will take effect when you save changes.</small>
+          )}
+          {logoUploadError && !cropLogoFile && (
+            <div className="error" role="alert">
+              {logoUploadError}
+            </div>
+          )}
         </div>
         <WidgetAppearancePreview settings={widgetPreview} logo={logoPreview} />
         <label>
@@ -1742,7 +1796,20 @@ function AgentDetail({
             <Trash2 size={15} /> Delete agent
           </button>
         </div>
-      </form>
+        </form>
+        {cropLogoFile && (
+          <LogoCropModal
+            file={cropLogoFile}
+            uploading={logoUploading}
+            error={logoUploadError}
+            onCancel={() => {
+              setCropLogoFile(null);
+              setLogoUploadError("");
+            }}
+            onConfirm={uploadCroppedLogo}
+          />
+        )}
+      </>
     );
   return null;
 }
