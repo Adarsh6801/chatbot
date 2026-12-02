@@ -22,7 +22,7 @@ import "./antigravity.css";
 import "./features/features.css";
 
 export const metadata = {
-  title: "AgentForge — AI support grounded in your knowledge",
+  title: "Sloty — AI support grounded in your knowledge",
   description:
     "Turn your documents, policies, and help guides into a branded AI support agent with cited answers, visual workflows, and instant website embedding.",
 };
