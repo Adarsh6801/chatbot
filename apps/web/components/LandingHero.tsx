@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useRef } from "react";
 import Link from "next/link";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, CheckCircle2 } from "lucide-react";
 import AntigravityCanvas, { type WaveRipple } from "@/components/AntigravityCanvas";
 
 type WordBody = {
@@ -169,9 +169,18 @@ export default function LandingHero() {
     <AntigravityCanvas pulse={0} onWaveFrame={handleWaveFrame}/>
     <div className="hero-grid-lines" aria-hidden="true"/><div className="hero-vignette" aria-hidden="true"/>
     <div className="hero-stage">
-      <h1><WaveWords text="Turn your knowledge into" headline/><br/><em><WaveWords text="better answers." headline/></em></h1>
-      <p className="hero-description"><WaveWords text="Build an AI support agent grounded in your content. Design its workflow, test it with real questions, and deploy it wherever your customers need help."/></p>
-      <div className="hero-actions"><Link className="hero-primary" href="/agents">Build your agent <ArrowRight size={17}/></Link></div>
+      <div className="hero-status-pill"><i/><b>AI SUPPORT WORKSPACE</b><span>Grounded in your documents &amp; workflows</span></div>
+      <h1><WaveWords text="Turn your docs into" headline/><br/><em><WaveWords text="trusted answers." headline/></em></h1>
+      <p className="hero-description"><WaveWords text="Upload your PDFs, docs, or website pages, design guided conversation workflows, and launch a branded AI assistant that replies with verified citations."/></p>
+      <div className="hero-actions">
+        <Link className="hero-primary" href="/agents">Build your agent <ArrowRight size={17}/></Link>
+        <Link className="hero-secondary" href="/features">Explore features</Link>
+      </div>
+      <div className="hero-subproof">
+        <span><CheckCircle2 size={15}/> Replies backed by your sources</span>
+        <span><CheckCircle2 size={15}/> Visual workflow &amp; API builder</span>
+        <span><CheckCircle2 size={15}/> Shareable link &amp; site widget</span>
+      </div>
     </div>
   </section>;
 }

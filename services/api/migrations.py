@@ -96,6 +96,13 @@ def _run_migrations():
             for key, value in {'color':'#d6ff63','position':'right','greeting':'Hi! What can I help you find?','logo':'','launcher_icon':'sparkle'}.items(): widget.setdefault(key,value)
             snapshot = {'name': bot.name, 'description': bot.description or '', 'system_prompt': bot.system_prompt or '', 'threshold': bot.threshold, 'widget_config': widget}
             if bot.published_config is None: bot.published_config = snapshot
+            elif bot.published and isinstance(bot.published_config, dict):
+                pub_cfg = dict(bot.published_config)
+                pub_widget = dict(pub_cfg.get('widget_config') or {})
+                if not pub_widget.get('logo') and widget.get('logo'):
+                    pub_widget['logo'] = widget['logo']
+                    pub_cfg['widget_config'] = pub_widget
+                    bot.published_config = pub_cfg
             if bot.published and not db.query(AgentVersion).filter_by(bot_id=bot.id, kind='major').count():
                 db.add(AgentVersion(bot_id=bot.id, created_by=bot.user_id, major=1, minor=0, kind='major', snapshot=bot.published_config or snapshot))
         db.commit()

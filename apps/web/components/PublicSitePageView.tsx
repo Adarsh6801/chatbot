@@ -87,6 +87,7 @@ export default function PublicSitePageView({ slug }: { slug: "faqs" | "terms" | 
         </Link>
         <nav className="marketing-links" aria-label="Main navigation">
           <Link href="/">Home</Link>
+          <Link href="/features">Features</Link>
           <Link href="/plans">Plans</Link>
           <Link href="/docs">Docs</Link>
           <Link href="/faqs">FAQs</Link>
@@ -173,6 +174,7 @@ export default function PublicSitePageView({ slug }: { slug: "faqs" | "terms" | 
         <div className="marketing-footer-inner">
           <span>© {new Date().getFullYear()} <SiteName /></span>
           <div className="marketing-footer-links">
+            <Link href="/features">Features</Link>
             <Link href="/about">About</Link>
             <Link href="/plans">Plans</Link>
             <Link href="/docs">Docs</Link>

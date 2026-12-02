@@ -2,11 +2,12 @@
 import {useEffect, useRef, useState} from 'react';
 import {ArrowUp, Sparkles, RotateCcw, FileText} from 'lucide-react';
 import {API, ChatMessage, streamChat} from '@/lib/api';
-import {SiteName} from '@/components/SiteBranding';
+import {useSiteBranding} from '@/components/SiteBranding';
 import '@/components/chat-templates.css';
 
 export default function Chat({publicKey, name, greeting='Hi! What can I help you find?', color='#d6ff63', logo='', theme, publicView=false, preview=false, onDone, userId='', userName=''}:{publicKey:string; name:string; greeting?:string; color?:string; logo?:string; theme?:any; publicView?:boolean; preview?:boolean; onDone?:()=>void; userId?:string; userName?:string}) {
   const [messages,setMessages] = useState<ChatMessage[]>([]), [input,setInput] = useState(''), [busy,setBusy] = useState(false), [error,setError] = useState(''), [chatReady,setChatReady] = useState(!publicView), [logoFailed,setLogoFailed] = useState(false);
+  const {name: siteName} = useSiteBranding();
   const conversation = useRef<string|null>(null), visitor = useRef(''), end = useRef<HTMLDivElement>(null);
   const identity = useRef({userId, userName});
   const newSessionKey = useRef('');
@@ -51,6 +52,6 @@ export default function Chat({publicKey, name, greeting='Hi! What can I help you
     </div>
     {error && <div className="error" role="alert">{error}</div>}
     <form className="chat-input" onSubmit={e => {e.preventDefault(); send(input);}}><input aria-label="Your question" placeholder={chatReady ? "Ask a question…" : "Restoring your conversation…"} value={input} onChange={e=>setInput(e.target.value)} maxLength={4000} disabled={!chatReady||preview}/><button aria-label="Send message" disabled={preview||!chatReady || busy || !input.trim()}><ArrowUp size={19}/></button></form>
-    {theme?.show_footer!==false&&<div className="chat-footer">Powered by <strong><SiteName/></strong> <span>·</span> {theme?.footer_text||'Answers include source evidence'}</div>}
+    {theme?.show_footer!==false&&<div className="chat-footer">Powered by <strong>{siteName}</strong> <span>·</span> {theme?.footer_text||'Answers include source evidence'}</div>}
   </div>;
 }
