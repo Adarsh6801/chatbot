@@ -27,3 +27,23 @@
 .chat-typing-dots i:nth-child(2){animation-delay:.18s}
 .chat-typing-dots i:nth-child(3){animation-delay:.36s}
 @keyframes chatTypingBounce{0%,80%,100%{transform:translateY(0);opacity:.38}40%{transform:translateY(-4px);opacity:1}}
+.chat-handoff-pills{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
+.chat-handoff-pill{display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:999px;border:1px solid color-mix(in srgb,var(--chat-ink) 16%,var(--chat-surface));background:color-mix(in srgb,var(--agent-color) 18%,var(--chat-surface));color:var(--chat-ink);font-size:11px;font-weight:600;white-space:nowrap}
+.chat-handoff-pill.whatsapp{background:#e7f8ed;border-color:#b8e5c7;color:#176437}
+.chat-portfolio-card{padding:11px 16px;border-bottom:1px solid color-mix(in srgb,var(--chat-ink) 12%,var(--chat-surface));background:color-mix(in srgb,var(--agent-color) 9%,var(--chat-surface));display:grid;gap:7px}
+.chat-portfolio-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.chat-portfolio-top strong{display:block;font-size:12px;color:var(--chat-ink)}
+.chat-portfolio-status{display:inline-block;margin-top:2px;font-size:10px;color:var(--chat-muted)}
+.chat-portfolio-cta{display:inline-flex;align-items:center;gap:4px;padding:6px 10px;border-radius:8px;background:var(--agent-color);color:#1f271a;font-size:11px;font-weight:700;white-space:nowrap}
+.chat-portfolio-skills{display:flex;flex-wrap:wrap;gap:5px}
+.chat-portfolio-skills span{font-size:10px;padding:3px 7px;border-radius:6px;background:var(--chat-surface);border:1px solid color-mix(in srgb,var(--chat-ink) 14%,var(--chat-surface));color:var(--chat-ink)}
+.chat-showcase-grid{width:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:9px;margin-top:12px;text-align:left}
+.chat-showcase-card{padding:11px;border-radius:11px;border:1px solid color-mix(in srgb,var(--chat-ink) 14%,var(--chat-surface));background:var(--chat-surface);display:grid;gap:5px}
+.chat-showcase-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.chat-showcase-badge{font-size:9px;font-weight:700;padding:2px 6px;border-radius:999px;background:color-mix(in srgb,var(--agent-color) 28%,var(--chat-surface));color:var(--chat-ink)}
+.chat-showcase-price{font-size:12px;color:var(--chat-ink)}
+.chat-showcase-card>strong{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--chat-ink)}
+.chat-showcase-card>p{font-size:11px;line-height:1.45;color:var(--chat-muted);margin:0}
+.chat-showcase-actions{display:flex;align-items:center;gap:6px;margin-top:4px}
+.chat-showcase-actions button{padding:5px 9px;border-radius:7px;background:var(--agent-color);color:#1d2618;font-size:11px;font-weight:700}
+.chat-showcase-actions a{display:inline-flex;align-items:center;gap:3px;padding:5px 8px;border-radius:7px;border:1px solid color-mix(in srgb,var(--chat-ink) 16%,var(--chat-surface));font-size:11px;color:var(--chat-ink)}

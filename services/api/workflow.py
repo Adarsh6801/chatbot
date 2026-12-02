@@ -417,3 +417,95 @@ async def test(bot_id:str,body:TestInput,db=Depends(get_db),user=Depends(current
     result=await run_graph(w.draft,body.message,body.state,lambda q:knowledge_answer(db,bot,q),api_log=lambda event:record_api_log(db,bot.id,'playground',None,event),activity_log=lambda event:record_bot_log(db,bot.id,'playground',None,event))
     record_bot_log(db,bot.id,'playground',None,{'event_type':'assistant_response','severity':'warning' if result.get('abstained') else 'info','title':'Playground workflow test completed','details':{'confidence':round(float(result.get('confidence',0)),4),'citation_count':len(result.get('citations',[])),'abstained':bool(result.get('abstained')),'trace_steps':len(result.get('trace',[]))}})
     return result
+
+
+class OpenAPIImportInput(BaseModel):
+    spec_url:str|None=Field(default=None,max_length=2000)
+    spec_json:str|None=Field(default=None,max_length=500000)
+
+
+def _extract_openapi_endpoints(spec:dict)->list[dict]:
+    if not isinstance(spec,dict) or not isinstance(spec.get('paths'),dict):
+        raise ValueError('OpenAPI JSON must contain a paths object.')
+    base_url=''
+    servers=spec.get('servers')
+    if isinstance(servers,list) and servers and isinstance(servers[0],dict):
+        base_url=str(servers[0].get('url') or '').rstrip('/')
+    elif spec.get('host'):
+        scheme=(spec.get('schemes') or ['https'])[0]
+        base_path=str(spec.get('basePath') or '').rstrip('/')
+        base_url=f"{scheme}://{spec['host']}{base_path}"
+    if not base_url.startswith(('http://','https://')):
+        base_url='https://api.example.com'
+
+    endpoints=[]
+    for path,methods in list(spec['paths'].items())[:40]:
+        if not isinstance(methods,dict): continue
+        for method,op in methods.items():
+            upper=method.upper()
+            if upper not in ('GET','POST','PUT','PATCH','DELETE') or not isinstance(op,dict): continue
+            templated_path=re.sub(r'\{([a-zA-Z0-9_]+)\}',r'{{\1}}',str(path))
+            query_parts=[]
+            for param in (op.get('parameters') or []):
+                if isinstance(param,dict) and param.get('in')=='query' and param.get('name'):
+                    pname=re.sub(r'[^a-zA-Z0-9_]','_',str(param['name']))
+                    query_parts.append(f"{param['name']}={{{{{pname}}}}}")
+            url=base_url+templated_path+('?'+'&'.join(query_parts) if query_parts else '')
+            body_sample={}
+            req_body=op.get('requestBody')
+            if isinstance(req_body,dict):
+                schema=((req_body.get('content') or {}).get('application/json') or {}).get('schema') or {}
+                props=schema.get('properties') or {}
+                if isinstance(props,dict):
+                    body_sample={str(k):f'{{{{{re.sub(r"[^a-zA-Z0-9_]","_",str(k))}}}}}' for k in list(props.keys())[:8]}
+            name=str(op.get('summary') or op.get('operationId') or f'{upper} {path}')[:60]
+            endpoints.append({'name':name,'method':upper,'url':url,'body':body_sample,'summary':str(op.get('description') or op.get('summary') or '')[:160]})
+            if len(endpoints)>=25:
+                return endpoints
+    return endpoints
+
+
+@router.post('/import-openapi')
+async def import_openapi(bot_id:str,body:OpenAPIImportInput,db=Depends(get_db),user=Depends(current_user)):
+    """Parse an OpenAPI/Swagger JSON specification into ready-to-add Workflow Studio API node definitions."""
+    owned_bot(db,bot_id,user)
+    rate_limit(db,f'openapi_import:{user.id}',20,300)
+    raw=(body.spec_json or '').strip()
+    if body.spec_url and body.spec_url.strip():
+        try:
+            spec_url=body.spec_url.strip()
+            parsed=urlparse(spec_url)
+            if parsed.scheme not in ('http','https') or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError('Enter a public HTTP or HTTPS OpenAPI JSON URL.')
+            if parsed.port not in (None,80,443):
+                raise ValueError('Only standard HTTP and HTTPS ports are allowed.')
+            host=parsed.hostname.encode('idna').decode()
+            port=parsed.port or (443 if parsed.scheme=='https' else 80)
+            addresses=await asyncio.to_thread(socket.getaddrinfo,host,port,0,socket.SOCK_STREAM)
+            ips=[item[4][0] for item in addresses]
+            if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
+                raise ValueError('Private, loopback, and reserved network URLs are not allowed.')
+            ip=ips[0]
+            numeric_host=f'[{ip}]' if ':' in ip else ip
+            target=f'{parsed.scheme}://{numeric_host}{parsed.path or "/"}' + ('?'+parsed.query if parsed.query else '')
+            async with httpx.AsyncClient(timeout=15,follow_redirects=False,trust_env=False) as client:
+                resp=await client.get(target,headers={'Host':host,'User-Agent':'AgentForge/1.0'},extensions={'sni_hostname':host})
+                if resp.is_redirect: raise ValueError('Use the final OpenAPI JSON URL; redirects are not followed.')
+                resp.raise_for_status()
+                raw=resp.text[:500000]
+        except ValueError as err:
+            raise HTTPException(422,str(err))
+        except Exception:
+            raise HTTPException(422,'Could not fetch OpenAPI JSON from that URL. Paste the JSON spec directly instead.')
+    if not raw:
+        raise HTTPException(422,'Provide an OpenAPI JSON URL or paste the OpenAPI JSON spec.')
+    try:
+        spec=json.loads(raw)
+        endpoints=_extract_openapi_endpoints(spec)
+    except ValueError as err:
+        raise HTTPException(422,str(err))
+    except Exception:
+        raise HTTPException(422,'Enter valid OpenAPI 3.x or Swagger 2.0 JSON.')
+    if not endpoints:
+        raise HTTPException(422,'No GET, POST, PUT, PATCH, or DELETE endpoints were found in this OpenAPI spec.')
+    return {'endpoints':endpoints}

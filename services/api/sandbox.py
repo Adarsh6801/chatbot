@@ -136,6 +136,20 @@ ROLE_PRESETS = {
             'What are the most important takeaways here?',
         ],
     },
+    'educator': {
+        'label': 'Educators & Coaches',
+        'default_name': 'Course Study Tutor',
+        'description': 'Explains syllabus topics step-by-step, builds study roadmaps, and quizzes learners.',
+        'system_prompt': 'You are a patient, encouraging learning tutor. Answer clearly using only the provided syllabus and study notes, cite your evidence, and explain concepts step by step.',
+        'greeting': 'Welcome! Ask me to explain a topic, build a study roadmap, or quiz you.',
+        'template_id': 'learning-tutor',
+        'color': '#c26c3c',
+        'fallback_questions': [
+            'Explain the core concepts step by step',
+            'Create a 7-day study roadmap from these notes',
+            'Quiz me with 3 practice questions',
+        ],
+    },
 }
 
 _TOPIC_QUESTION_RULES = [
@@ -350,6 +364,10 @@ async def _create_sandbox_from_content(
         'chat_template_id': preset['template_id'],
         'chat_customization': {
             'suggested_prompt': starter_questions[0] if starter_questions else 'What can you help me with?',
+        },
+        'persona': {
+            'persona_id': role,
+            'starter_prompts': starter_questions,
         },
     }
 

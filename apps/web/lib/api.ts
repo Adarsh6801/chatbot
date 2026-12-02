@@ -7,10 +7,10 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `Request failed (${response.status}). Check your input.`);
   return data;
 }
-export type Bot = {id:string; name:string; description:string; slug:string; public_key:string; system_prompt:string; threshold:number; published:boolean; draft_changed?:boolean; draft_needs_save?:boolean; version_history_enabled?:boolean; published_version?:string|null; documents:number; messages:number; widget_config:{color:string; greeting:string; position:string; logo:string; launcher_icon?:string; chat_template_id?:string; chat_customization?:Record<string, string | number | boolean>; chat_theme?:Record<string, string | number | boolean>}};
+export type Bot = {id:string; name:string; description:string; slug:string; public_key:string; system_prompt:string; threshold:number; published:boolean; draft_changed?:boolean; draft_needs_save?:boolean; version_history_enabled?:boolean; published_version?:string|null; documents:number; messages:number; widget_config:{color:string; greeting:string; position:string; logo:string; launcher_icon?:string; chat_template_id?:string; chat_customization?:Record<string, string | number | boolean>; chat_theme?:Record<string, string | number | boolean>; persona?:Record<string, any>}};
 export type Citation = {index:number; source:string; excerpt:string};
 export type ChatMessage = {role:'user'|'assistant'; content:string; citations?:Citation[]; confidence?:number; model?:string};
-export type SandboxRole = 'shop' | 'ecommerce' | 'product' | 'company' | 'individual';
+export type SandboxRole = 'shop' | 'ecommerce' | 'product' | 'company' | 'individual' | 'educator';
 export type SandboxSession = {
   sandbox_id: string;
   sandbox_token?: string;
@@ -82,8 +82,9 @@ async function readSSE(response: Response, onEvent: (event: string, data: any) =
   }
 }
 
-export async function streamChat(key:string, message:string, visitor:string, conversation:string|null, onEvent:(event:string,data:any)=>void, publicView=false, userId?:string, userName?:string) {
-  const response = await fetch(`${API}/api/v1/chat/${key}`, {method:'POST', credentials:publicView?'omit':'include', headers:{'Content-Type':'application/json'}, body:JSON.stringify({message, visitor_id:visitor, conversation_id:conversation, user_id:userId || undefined, user_name:userName || undefined})});
+export async function streamChat(key:string, message:string, visitor:string, conversation:string|null, onEvent:(event:string,data:any)=>void, publicView=false, userId?:string, userName?:string, pageContext?:{page?:string;plan?:string;note?:string}) {
+  const hasCtx = pageContext && (pageContext.page || pageContext.plan || pageContext.note);
+  const response = await fetch(`${API}/api/v1/chat/${key}`, {method:'POST', credentials:publicView?'omit':'include', headers:{'Content-Type':'application/json'}, body:JSON.stringify({message, visitor_id:visitor, conversation_id:conversation, user_id:userId || undefined, user_name:userName || undefined, page_context:hasCtx ? pageContext : undefined})});
   await readSSE(response, onEvent);
 }
 

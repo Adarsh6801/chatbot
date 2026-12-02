@@ -53,6 +53,8 @@ import AuthGate from "@/components/AuthGate";
 import "@/components/account.css";
 import "@/components/billing-polish.css";
 import { api, API, Bot, clearPendingSandbox, loadPendingSandbox } from "@/lib/api";
+import { CreateAgentModal, PersonaOnboardingPanel } from "@/components/PersonaOnboardingModal";
+import { AgentLaunchChecklist, LeadInboxPanel, PersonaFeaturesPanel, QrPosterPanel, RoiDigestPanel } from "@/components/PersonaToolkit";
 import "@/components/workspace-polish.css";
 import "@/components/support.css";
 import "@/components/agent-widget-preview.css";
@@ -586,6 +588,7 @@ export default function Dashboard({ onAuthenticationChange }: { onAuthentication
                   </button>
                 ))}
               </div>
+              <AgentLaunchChecklist bot={selected} onNavigateTab={navigateTab} />
               <AgentDetail
                 key={selected.id + tab}
                 bot={selected}
@@ -636,6 +639,19 @@ export default function Dashboard({ onAuthenticationChange }: { onAuthentication
                   note="Evidence you can inspect"
                 />
               </div>
+              {!bots.length && (
+                <PersonaOnboardingPanel
+                  busy={busy}
+                  setBusy={setBusy}
+                  onError={setError}
+                  onBlankModal={() => setModal(true)}
+                  onCreated={async (bot) => {
+                    await refresh();
+                    setToast("Your role-tailored agent is ready! Try asking a question.");
+                    navigateAgent(bot, "Playground");
+                  }}
+                />
+              )}
               <div className="banner">
                 <div className="banner-art">
                   <div className="art-ring ring-one" />
@@ -874,61 +890,22 @@ export default function Dashboard({ onAuthenticationChange }: { onAuthentication
         </div>
       )}
       {modal && (
-        <div className="modal-backdrop">
-          <form
-            className="modal"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const data = new FormData(e.currentTarget);
-              action(async () => {
-                const b = await api<Bot>("/bots", {
-                  method: "POST",
-                  body: JSON.stringify({
-                    name: data.get("name"),
-                    description: data.get("description"),
-                  }),
-                });
-                navigateAgent(b, "Knowledge");
-                setModal(false);
-              }, "Agent created. Add its first source.");
-            }}
-          >
-            <button
-              className="modal-close icon-button"
-              type="button"
-              onClick={() => setModal(false)}
-              aria-label="Close"
-            >
-              <X size={20} />
-            </button>
-            <div className="bot-avatar">
-              <Sparkles size={24} />
-            </div>
-            <h2>Meet your next agent.</h2>
-            <p>Give it a name and a purpose. We&apos;ll take it from there.</p>
-            <label>
-              Agent name
-              <input
-                name="name"
-                required
-                maxLength={80}
-                autoFocus
-                placeholder="e.g. Acme support"
-              />
-            </label>
-            <label>
-              Description
-              <textarea
-                name="description"
-                maxLength={500}
-                placeholder="What will your agent help people with?"
-              />
-            </label>
-            <button className="primary full" disabled={busy}>
-              {busy ? "Creating…" : "Create agent"} <ArrowRight size={16} />
-            </button>
-          </form>
-        </div>
+        <CreateAgentModal
+          busy={busy}
+          setBusy={setBusy}
+          onError={setError}
+          onClose={() => setModal(false)}
+          onCreated={async (bot) => {
+            await refresh();
+            setToast("Role-tailored agent created. Try it in Playground!");
+            navigateAgent(bot, "Playground");
+          }}
+          onCreatedBlank={async (bot) => {
+            await refresh();
+            setToast("Agent created. Add its first source.");
+            navigateAgent(bot, "Knowledge");
+          }}
+        />
       )}
     </div>
   );
@@ -1103,7 +1080,7 @@ function AgentDetail({
     },bot.published?"Published a new major version.":"Your agent is live.");
   }
   async function saveShareableTemplate() {
-    const widget_config={color:bot.widget_config.color,greeting:bot.widget_config.greeting,position:bot.widget_config.position,logo:logoRef,launcher_icon:bot.widget_config.launcher_icon||"sparkle",chat_template_id:chatTemplateId,chat_customization:chatCustomization};
+    const widget_config={color:bot.widget_config.color,greeting:bot.widget_config.greeting,position:bot.widget_config.position,logo:logoRef,launcher_icon:bot.widget_config.launcher_icon||"sparkle",chat_template_id:chatTemplateId,chat_customization:chatCustomization,persona:bot.widget_config.persona||{}};
     await action(() => api(base, {method:"PATCH", body:JSON.stringify({widget_config,...(bot.published?{published:true}:{})})}), bot.published?"Shareable chat appearance saved and published.":"Shareable chat appearance saved. Publish the agent to make its link live.");
   }
   async function uploadCroppedLogo(blob: Blob) {
@@ -1166,6 +1143,8 @@ function AgentDetail({
           greeting={bot.widget_config.greeting}
           color={bot.widget_config.color}
           logo={widgetLogoUrl(bot.id, bot.widget_config.logo)}
+          theme={currentChatTheme}
+          personaConfig={bot.widget_config.persona}
           onDone={() => {
             refresh().catch(() => {});
           }}
@@ -1363,6 +1342,7 @@ function AgentDetail({
   if (tab === "Analytics")
     return data ? (
       <>
+        <RoiDigestPanel botId={bot.id} notify={notify} />
         <div className="overview-grid">
           <Metric
             icon={<MessageSquare size={18} />}
@@ -1424,6 +1404,7 @@ function AgentDetail({
     );
   if (tab === "Conversations")
     return data ? (
+      <>
       <div className="panel conversations-panel">
         {selectedVisitor ? (
           <>
@@ -1473,6 +1454,8 @@ function AgentDetail({
           </button>
         </div>
       </div>
+      <LeadInboxPanel botId={bot.id} notify={notify} />
+      </>
     ) : (
       <p>Loading conversations…</p>
     );
@@ -1593,6 +1576,7 @@ function AgentDetail({
               </a>
             )}
           </div>
+          <QrPosterPanel bot={bot} chatLink={link} notify={notify} />
         </div>
         <div className="panel deploy-panel">
           <div className="empty-icon">
@@ -1629,9 +1613,30 @@ function AgentDetail({
         <div className="shareable-studio-grid">
           <section className="shareable-template-choices"><div className="shareable-subheading"><h3>Templates</h3><span>{chatTemplates.filter(template=>template.active!==false||template.id===chatTemplateId).length} available</span></div><div className="shareable-template-choice-list">{chatTemplates.filter(template=>template.active!==false||template.id===chatTemplateId).map(template=><button type="button" key={template.id} className={chatTemplateId===template.id?"selected":""} onClick={()=>{if(template.active===false&&template.id!==chatTemplateId)return;setChatTemplateId(template.id);setChatCustomization({});}}><span className="shareable-template-swatch" style={{background:template.config?.accent_color||"#d6ff63"}}/><span><strong>{template.name}</strong><small>{template.description||"Chat experience template"}</small></span><i>{chatTemplateId===template.id?"Selected":"Use template"}</i></button>)}</div></section>
           <section className="shareable-template-controls"><div className="shareable-subheading"><h3>Customize components</h3><span>Per-agent settings</span></div><div className="shareable-control-grid"><label>Layout<select value={currentChatTheme.layout} onChange={event=>setChatThemeField("layout",event.target.value)}>{(["classic","minimal","studio","helpdesk","knowledge","concierge","boutique","bold","editorial","compact","night"]).map(layout=><option key={layout} value={layout}>{layout[0].toUpperCase()+layout.slice(1)}</option>)}</select></label>{([['accent_color','Accent'],['surface_color','Background'],['text_color','Text'],['muted_color','Muted text']] as [string,string][]).map(([key,label])=><label key={key}>{label}<input type="color" value={currentChatTheme[key]} onChange={event=>setChatThemeField(key,event.target.value)}/></label>)}{([['header_subtitle','Header subtitle'],['welcome_title','Welcome headline'],['suggested_prompt','Quick reply'],['footer_text','Footer text']] as [string,string][]).map(([key,label])=><label className="wide" key={key}>{label}<input maxLength={key==='suggested_prompt'?180:120} value={currentChatTheme[key]} onChange={event=>setChatThemeField(key,event.target.value)}/></label>)}</div><div className="shareable-control-toggles">{([['show_header','Header'],['show_avatar','Avatar'],['show_header_subtitle','Subtitle'],['show_new_chat','New chat'],['show_welcome','Welcome'],['show_welcome_icon','Welcome icon'],['show_suggestion','Quick reply'],['show_citations','Citations'],['show_footer','Footer']] as [string,string][]).map(([key,label])=><label key={key}><input type="checkbox" checked={currentChatTheme[key]} onChange={event=>setChatThemeField(key,event.target.checked)}/>{label}</label>)}</div><button type="button" className="primary shareable-save-button" onClick={()=>void saveShareableTemplate()} disabled={busy}>{bot.published?"Save and publish":"Save appearance"} <Check size={14}/></button><small className="shareable-publish-note">{bot.published?"Saving publishes this appearance to the live shareable link.":"Saved as a draft. Publish the agent to make its link live."}</small></section>
-          <section className="shareable-template-preview"><div className="shareable-subheading"><div><h3>Live preview</h3><span>{link}</span></div>{bot.published&&<a href={link} target="_blank" rel="noreferrer">Open link <ExternalLink size={12}/></a>}</div><div className={`shareable-chat-stage hosted-chat hosted-${currentChatTheme.layout||"classic"}`}><Chat preview publicView publicKey={bot.public_key} name={bot.name} greeting={bot.widget_config.greeting} color={bot.widget_config.color} logo={logoPreview} theme={currentChatTheme}/></div></section>
+          <section className="shareable-template-preview"><div className="shareable-subheading"><div><h3>Live preview</h3><span>{link}</span></div>{bot.published&&<a href={link} target="_blank" rel="noreferrer">Open link <ExternalLink size={12}/></a>}</div><div className={`shareable-chat-stage hosted-chat hosted-${currentChatTheme.layout||"classic"}`}><Chat preview publicView publicKey={bot.public_key} name={bot.name} greeting={bot.widget_config.greeting} color={bot.widget_config.color} logo={logoPreview} theme={currentChatTheme} personaConfig={bot.widget_config.persona}/></div></section>
         </div>
       </section>
+      <PersonaFeaturesPanel
+        bot={bot}
+        busy={busy}
+        notify={notify}
+        onSavePersona={async (persona) => {
+          const widget_config = {
+            color: bot.widget_config.color,
+            greeting: bot.widget_config.greeting,
+            position: bot.widget_config.position,
+            logo: logoRef,
+            launcher_icon: bot.widget_config.launcher_icon || "sparkle",
+            chat_template_id: chatTemplateId,
+            chat_customization: chatCustomization,
+            persona,
+          };
+          await action(
+            () => api(base, { method: "PATCH", body: JSON.stringify({ widget_config, ...(bot.published ? { published: true } : {}) }) }),
+            bot.published ? "Persona power-ups saved and published." : "Persona power-ups saved.",
+          );
+        }}
+      />
       {versionHistoryOpen && bot.version_history_enabled && <section className="panel agent-version-panel"><div className="section-heading"><div><h2>Agent versions</h2><p>Major versions are published releases. Minor versions are saved drafts.</p></div></div>{versionLoading ? <p className="version-state">Loading versions…</p> : versionError ? <div className="error" role="alert">{versionError}</div> : !agentVersions.length ? <p className="version-state">No saved versions yet.</p> : <><label>Choose a version<select value={selectedVersionId} onChange={event=>setSelectedVersionId(event.target.value)}>{agentVersions.map(version=><option key={version.id} value={version.id}>v{version.version} · {version.kind === "major" ? "Published" : "Draft"} · {new Date(version.created_at).toLocaleString()}</option>)}</select></label>{(()=>{const version=agentVersions.find(item=>item.id===selectedVersionId);if(!version)return null;return <div className="agent-version-details"><div><strong>Version {version.version}</strong><span className={version.kind}>{version.kind === "major" ? "Published major version" : "Saved minor draft"}</span><time>{new Date(version.created_at).toLocaleString()}</time></div><pre>{JSON.stringify(version.snapshot,null,2)}</pre>{version.kind === "major"&&<button className="secondary" disabled={busy} onClick={()=>void restoreMajorVersion(version)}><RefreshCw size={14}/>Restore and publish this version</button>}</div>;})()}</>}</section>}
       </>
     );
@@ -1661,6 +1666,7 @@ function AgentDetail({
                       launcher_icon: form.get("launcher_icon"),
                       chat_template_id: chatTemplateId,
                       chat_customization: chatCustomization,
+                      persona: bot.widget_config.persona || {},
                     },
                   }),
                 }),

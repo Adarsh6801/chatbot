@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   FileText,
   Globe,
+  GraduationCap,
   Layers,
   Loader2,
   RotateCcw,
@@ -233,6 +234,41 @@ Open to senior full-stack or AI product engineering roles (remote or Bengaluru).
     previewPrompts: [
       "What experience and key projects are highlighted?",
       "How can I get in touch?",
+    ],
+  },
+  {
+    id: "educator",
+    label: "Educators & Coaches",
+    hint: "For teachers, coaching centers, bootcamps, and course creators.",
+    icon: <GraduationCap size={15} />,
+    urlPlaceholder: "https://yourcourse.com/syllabus",
+    namePlaceholder: "e.g. Python Bootcamp Tutor",
+    sampleName: "Web & AI Bootcamp Tutor",
+    sampleText: `Web & AI Bootcamp — Syllabus, Practice & Office Hours
+
+Module 1: Foundations of APIs & Databases
+Learn REST endpoints, HTTP status codes, JSON validation, and relational database schemas.
+
+Module 2: Retrieval-Augmented Generation (RAG)
+Understand document chunking, hybrid BM25 + vector search, citations, and safe abstention when evidence is missing.
+
+Office Hours & Practice:
+Live doubt-clearing sessions run every Wednesday and Saturday at 6:00 PM IST. Complete all 3 module quizzes before submitting your capstone project.`,
+    previewTheme: {
+      layout: "editorial",
+      accent_color: "#c26c3c",
+      surface_color: "#fffaf5",
+      text_color: "#392f29",
+      muted_color: "#88796d",
+      header_subtitle: "Your learning companion",
+      welcome_title: "What would you like to learn?",
+      footer_text: "Answers grounded in course notes",
+      corner_radius: 12,
+    },
+    previewGreeting: "Welcome! Ask me to explain a topic, build a study roadmap, or quiz you.",
+    previewPrompts: [
+      "Explain Module 2 concepts step by step",
+      "Quiz me with 3 practice questions",
     ],
   },
 ];
