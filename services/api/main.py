@@ -23,7 +23,7 @@ from .security import client_ip, current_user, owned_bot, password_hash, verify_
 from .ingestion import ingest, parse_file, eval_bot, MAX_BYTES
 from .rag import retrieve, rerank, generate, generate_stream
 from .guardrails import enforce_chat_abuse_limits, moderate_input, safe_stream_split, sanitize_output
-from .providers import hybrid_search, export_trace, store_raw, store_widget_logo, read_widget_logo, read_site_logo, delete_widget_logo
+from .providers import hybrid_search, retrieve_bot_context, export_trace, store_raw, store_widget_logo, read_widget_logo, read_site_logo, delete_widget_logo
 from .slack import notify_agent_created, notify_user_login, notify_user_registered
 from .workers import dispatch
 from sqlalchemy import text, update
@@ -806,13 +806,10 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
         workflow_result=await run_graph(workflow.published_graph,body.message,state,lambda q:knowledge_answer(db,bot,q),api_log=lambda event:record_api_log(db,bot.id,'chat',conversation.id,event),activity_log=lambda event:record_bot_log(db,bot.id,'chat',conversation.id,event))
         conversation.workflow_state=workflow_result['state']|{'version':workflow.version}
         db.commit()
-    try: hits = [] if blocked or workflow_result or identity_answer else await hybrid_search(db, bot.id, body.message)
+    try: hits = [] if blocked or workflow_result or identity_answer else await retrieve_bot_context(db, bot.id, body.message, runtime['threshold'])
     except (httpx.HTTPError, ValueError) as error:
         record_bot_log(db,bot.id,'chat',conversation.id,{'event_type':'error','severity':'error','title':'Knowledge retrieval failed','details':{'error_type':type(error).__name__}})
         raise HTTPException(502, 'Retrieval provider is unavailable. Please try again.')
-    try: hits = await rerank(body.message, hits)
-    except httpx.HTTPError: hits = hits[:8]
-    hits = [h for h in hits if h['confidence'] >= min(0.12, runtime['threshold'])]
     confidence = 1.0 if identity_answer else max((h['confidence'] for h in hits), default=0)
     abstain = blocked or (not identity_answer and confidence < runtime['threshold'])
     citations = [{'id': h['chunk'].id, 'index': i+1, 'document_id': h['chunk'].document_id, 'source': db.get(Document, h['chunk'].document_id).name, 'excerpt': h['chunk'].content[:500]} for i, h in enumerate(hits)] if not abstain else []

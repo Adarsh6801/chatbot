@@ -6,7 +6,7 @@ import os
 import uuid
 from datetime import datetime, timezone, timedelta
 import httpx
-from sqlalchemy import text
+from sqlalchemy import and_, or_, text
 from .rag import embed
 
 log = logging.getLogger('agentforge')
@@ -49,6 +49,143 @@ async def hybrid_search(db, bot_id, query):
             candidates = db.query(Chunk).filter_by(bot_id=bot_id, embedding_model=model).all()
         hits += retrieve(query, candidates, limit=50, query_vector=query_vector)
     return sorted(hits, key=lambda h:h['confidence'], reverse=True)[:50]
+
+FULL_CONTEXT_CHUNK_LIMIT = max(1, int(os.getenv('FULL_CONTEXT_CHUNK_LIMIT', '8')))
+
+def _expand_with_neighbors(db, bot_id, selected_hits, max_chunks=10):
+    """Expand top seed hits with immediate neighboring chunks in reading order without external API cost."""
+    if not selected_hits:
+        return []
+    from .database import Chunk
+
+    summary_hits = [h for h in selected_hits if h['chunk'].ordinal < 0]
+    content_hits = [h for h in selected_hits if h['chunk'].ordinal >= 0]
+    if not content_hits:
+        return summary_hits[:max_chunks]
+
+    doc_best_conf = {}
+    for h in content_hits:
+        did = h['chunk'].document_id
+        doc_best_conf[did] = max(doc_best_conf.get(did, 0.0), h['confidence'])
+
+    seed_hits = content_hits[:4]
+    needed_by_doc = {}
+    for h in seed_hits:
+        c = h['chunk']
+        for neighbor_ord in (c.ordinal - 1, c.ordinal + 1):
+            if neighbor_ord >= 0:
+                needed_by_doc.setdefault(c.document_id, {})[neighbor_ord] = max(
+                    needed_by_doc.get(c.document_id, {}).get(neighbor_ord, 0.0),
+                    h['confidence'] * 0.9,
+                )
+
+    neighbor_map = {}
+    if needed_by_doc:
+        filters = [and_(Chunk.document_id == did, Chunk.ordinal.in_(list(ords.keys()))) for did, ords in needed_by_doc.items()]
+        for neighbor in db.query(Chunk).filter(Chunk.bot_id == bot_id, Chunk.ordinal >= 0, or_(*filters)).all():
+            neighbor_map[(neighbor.document_id, neighbor.ordinal)] = neighbor
+
+    by_id = {}
+    for h in summary_hits:
+        if len(by_id) >= max_chunks:
+            break
+        by_id[h['chunk'].id] = h
+
+    for h in seed_hits:
+        if len(by_id) >= max_chunks:
+            break
+        c = h['chunk']
+        by_id.setdefault(c.id, h)
+        for neighbor_ord in (c.ordinal - 1, c.ordinal + 1):
+            if len(by_id) >= max_chunks:
+                break
+            neighbor = neighbor_map.get((c.document_id, neighbor_ord))
+            if neighbor and neighbor.id not in by_id:
+                conf = needed_by_doc[c.document_id].get(neighbor_ord, 0.0)
+                by_id[neighbor.id] = {'chunk': neighbor, 'bm25': 0.0, 'cosine': 0.0, 'confidence': conf}
+
+    for h in content_hits[4:]:
+        if len(by_id) >= max_chunks:
+            break
+        by_id.setdefault(h['chunk'].id, h)
+
+    merged = list(by_id.values())
+    summaries = sorted([h for h in merged if h['chunk'].ordinal < 0], key=lambda h: h['chunk'].document_id)
+    contents = sorted(
+        [h for h in merged if h['chunk'].ordinal >= 0],
+        key=lambda h: (-doc_best_conf.get(h['chunk'].document_id, 0.0), h['chunk'].document_id, h['chunk'].ordinal),
+    )
+    return (summaries + contents)[:max_chunks]
+
+async def retrieve_bot_context(db, bot_id, query, threshold, limit=10):
+    """Tiered retrieval: full ordered context for small agents, hybrid + summary + neighbors for large docs."""
+    from .database import Chunk
+    from .rag import WHOLE_DOC_QUERY, rerank, retrieve
+
+    content_count = db.query(Chunk).filter(Chunk.bot_id == bot_id, Chunk.ordinal >= 0).count()
+    if content_count == 0:
+        return []
+
+    is_whole_doc = bool(WHOLE_DOC_QUERY.search(query))
+
+    if content_count <= FULL_CONTEXT_CHUNK_LIMIT:
+        all_chunks = (
+            db.query(Chunk)
+            .filter(Chunk.bot_id == bot_id, Chunk.ordinal >= 0)
+            .order_by(Chunk.document_id.asc(), Chunk.ordinal.asc())
+            .all()
+        )
+        scored = []
+        models = list(dict.fromkeys(c.embedding_model for c in all_chunks))
+        for model in models:
+            model_chunks = [c for c in all_chunks if c.embedding_model == model]
+            query_vector = (await embeddings([query], model))[0]
+            scored.extend(retrieve(query, model_chunks, limit=len(model_chunks), query_vector=query_vector))
+        score_by_id = {h['chunk'].id: h for h in scored}
+        best_confidence = max((h['confidence'] for h in scored), default=0.0)
+        if best_confidence < threshold and not is_whole_doc:
+            return [h for h in scored if h['confidence'] >= min(0.12, threshold)]
+        ordered_hits = []
+        for c in all_chunks:
+            hit = dict(score_by_id.get(c.id) or {'chunk': c, 'bm25': 0.0, 'cosine': 0.0, 'confidence': 0.0})
+            if is_whole_doc and best_confidence < threshold and c.id == all_chunks[0].id:
+                hit['confidence'] = max(hit['confidence'], threshold)
+            ordered_hits.append(hit)
+        return ordered_hits
+
+    hits = await hybrid_search(db, bot_id, query)
+    raw_by_id = {h['chunk'].id: h for h in hits}
+    try:
+        reranked = await rerank(query, hits[:24])
+    except httpx.HTTPError:
+        reranked = hits[:8]
+    min_floor = min(0.12, threshold)
+    filtered = [h for h in reranked if h['confidence'] >= min_floor]
+
+    if is_whole_doc:
+        summary_chunks = (
+            db.query(Chunk)
+            .filter(Chunk.bot_id == bot_id, Chunk.ordinal < 0)
+            .order_by(Chunk.document_id.asc())
+            .limit(4)
+            .all()
+        )
+        if summary_chunks:
+            scored_summaries = retrieve(query, summary_chunks, limit=len(summary_chunks))
+            existing_ids = {h['chunk'].id for h in filtered}
+            max_conf = max((h['confidence'] for h in filtered), default=0.0)
+            for s in scored_summaries:
+                entry = raw_by_id.get(s['chunk'].id) or s
+                if max_conf < threshold:
+                    entry = dict(entry, confidence=max(entry['confidence'], threshold))
+                if entry['chunk'].id not in existing_ids:
+                    filtered.insert(0, entry)
+                    existing_ids.add(entry['chunk'].id)
+
+    confidence = max((h['confidence'] for h in filtered), default=0.0)
+    if confidence < threshold:
+        return filtered
+    return _expand_with_neighbors(db, bot_id, filtered, max_chunks=max(limit, 10))
 
 async def export_trace(trace_id, bot_id, input_text, output_text, metadata):
     public, secret = os.getenv('LANGFUSE_PUBLIC_KEY'), os.getenv('LANGFUSE_SECRET_KEY')

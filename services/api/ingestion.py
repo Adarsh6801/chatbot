@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 from xml.etree import ElementTree
 import httpx
 from .database import Session, Document, Chunk, EvalRun
-from .rag import chunk_text, embed, evaluate
+from .rag import chunk_text, embed, evaluate, summarize_document_outline
 
 MAX_BYTES = 10 * 1024 * 1024
 
@@ -38,7 +38,20 @@ def parse_file(name, raw):
         from pypdf import PdfReader
         reader = PdfReader(io.BytesIO(raw))
         if len(reader.pages) > 300: raise ValueError('PDFs are limited to 300 pages.')
-        return '\n'.join(page.extract_text() or '' for page in reader.pages)
+        pages = []
+        for idx, page in enumerate(reader.pages, start=1):
+            text = ''
+            try:
+                text = page.extract_text(extraction_mode='layout') or ''
+            except Exception:
+                text = ''
+            if not text.strip():
+                text = page.extract_text() or ''
+            lines = [re.sub(r'[ \t]{3,}', '  ', line.rstrip()) for line in text.splitlines()]
+            cleaned = re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
+            if cleaned:
+                pages.append(f'[Page {idx}]\n{cleaned}')
+        return '\n\n'.join(pages)
     if extension == 'docx':
         if not raw.startswith(b'PK'): raise ValueError('Invalid DOCX file signature.')
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
@@ -104,15 +117,20 @@ async def ingest(document_id):
                 if not content.strip(): raise ValueError('No readable text found. Scanned PDFs need OCR before upload.')
                 chunks = chunk_text(content)
                 if len(chunks) > 1000: raise ValueError('Document exceeds 1000 chunks.')
+                chunk_rows = list(enumerate(chunks))
+                if len(chunks) >= 4:
+                    summary_text = await summarize_document_outline(doc.name, content, chunks)
+                    if summary_text:
+                        chunk_rows.append((-1, summary_text))
                 from .providers import embeddings, embedding_model
                 model = embedding_model()
-                vectors = await embeddings(chunks, model)
+                vectors = await embeddings([text for _, text in chunk_rows], model)
                 # A source could be deleted while provider work was in flight.
                 db.expire_all()
                 doc = db.get(Document, document_id)
                 if not doc: return
                 db.query(Chunk).filter_by(document_id=doc.id).delete()
-                db.add_all([Chunk(bot_id=doc.bot_id, document_id=doc.id, content=text, embedding=vector, embedding_model=model, ordinal=i) for i, (text, vector) in enumerate(zip(chunks, vectors))])
+                db.add_all([Chunk(bot_id=doc.bot_id, document_id=doc.id, content=text, embedding=vector, embedding_model=model, ordinal=ordinal) for (ordinal, text), vector in zip(chunk_rows, vectors)])
                 doc.content, doc.chunk_count, doc.status = content, len(chunks), 'READY'
                 db.flush()
                 eval_bot(db, doc.bot_id)

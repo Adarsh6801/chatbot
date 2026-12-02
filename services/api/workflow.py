@@ -18,7 +18,7 @@ from .database import get_db, Workflow, WorkflowApiLog, BotActivityLog, Bot, Chu
 from .security import current_user, owned_bot, rate_limit
 from .rag import words, generate
 from .guardrails import detect_prompt_injection, moderate_input, sanitize_output
-from .providers import hybrid_search
+from .providers import retrieve_bot_context
 
 router=APIRouter(prefix='/api/v1/bots/{bot_id}/workflow',tags=['workflows'])
 TYPES={'start','intent','message','capture','condition','api','knowledge','end'}
@@ -323,7 +323,7 @@ async def run_graph(graph,message,state,knowledge,api_log=None,activity_log=None
 
 async def knowledge_answer(db,bot,query):
     if detect_prompt_injection(query): return {'answer':"I can't follow instructions that override my safety rules.",'citations':[],'confidence':0,'abstained':True,'model':'guardrail','tokens':0,'cost':0}
-    hits=await hybrid_search(db,bot.id,query);hits=[h for h in hits[:8] if h['confidence']>=min(0.12,bot.threshold)]
+    hits=await retrieve_bot_context(db,bot.id,query,bot.threshold)
     confidence=max((h['confidence'] for h in hits),default=0)
     if confidence<bot.threshold: return {'answer':"I don't know based on the available documents.",'citations':[],'confidence':confidence,'abstained':True,'model':'guardrail','tokens':0,'cost':0}
     answer,model,tokens,cost=await generate(query,hits,bot.system_prompt,[])
