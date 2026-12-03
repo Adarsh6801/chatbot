@@ -186,3 +186,100 @@ def test_persona_with_custom_url_skips_dummy_cards_and_derives_brand(owner, monk
     docs = owner.get(f"/api/v1/bots/{bot['id']}/documents").json()
     assert docs[0]['status'] == 'READY'
     assert docs[0]['name'] == 'www.femisafe.in'
+
+
+def test_ecommerce_product_image_sanitization_and_html_extraction(owner, monkeypatch):
+    from services.api.ingestion import extract_products_from_html
+    from services.api.personas import normalize_persona_config
+
+    sample_html = """
+    <html>
+      <head>
+        <script type="application/ld+json">
+        {
+          "@context": "https://schema.org",
+          "@type": "Product",
+          "name": "Organic Cotton Pads Pack",
+          "image": ["//cdn.femisafe.example/pads.jpg"],
+          "description": "Soft biodegradable pads with rash-free top sheet.",
+          "url": "/products/organic-pads",
+          "offers": {"@type": "Offer", "price": "299.00", "priceCurrency": "INR", "availability": "https://schema.org/InStock"}
+        }
+        </script>
+      </head>
+      <body><h1>Femisafe Store</h1><p>Natural hygiene products.</p></body>
+    </html>
+    """
+    extracted = extract_products_from_html(sample_html, 'https://www.femisafe.example/')
+    assert len(extracted) == 1
+    assert extracted[0]['title'] == 'Organic Cotton Pads Pack'
+    assert extracted[0]['price'] == '₹299'
+    assert extracted[0]['image_url'] == 'https://cdn.femisafe.example/pads.jpg'
+    assert extracted[0]['url'] == 'https://www.femisafe.example/products/organic-pads'
+    assert extracted[0]['badge'] == 'Popular'
+
+    cleaned = normalize_persona_config({
+        'persona_id': 'ecommerce',
+        'showcase_cards': [
+            {**extracted[0]},
+            {'title': 'Bad Image Card', 'price': '$10', 'image_url': 'javascript:alert(1)', 'url': 'https://ok.example/item'},
+        ],
+    })
+    assert cleaned['showcase_cards'][0]['image_url'] == 'https://cdn.femisafe.example/pads.jpg'
+    assert cleaned['showcase_cards'][1]['image_url'] == ''
+
+    async def fake_fetch_bundle(url: str, *, include_products: bool = False):
+        assert include_products is True
+        return ('Femisafe store essentials\nExtracted Product Catalog:\n- Organic Cotton Pads Pack (₹299)', extracted)
+
+    monkeypatch.setattr('services.api.ingestion.fetch_url_with_products', fake_fetch_bundle)
+    res = owner.post('/api/v1/bots/from-persona', json={'persona_id': 'ecommerce', 'source_url': 'https://www.femisafe.example/'})
+    assert res.status_code == 201, res.text
+    bot_data = owner.get(f"/api/v1/bots/{res.json()['id']}").json()
+    cards = bot_data['widget_config']['persona']['showcase_cards']
+    assert len(cards) == 1
+    assert cards[0]['image_url'] == 'https://cdn.femisafe.example/pads.jpg'
+
+
+def test_clean_html_extraction_and_role_aware_starter_questions():
+    from services.api.ingestion import _html_to_text, clean_extracted_text
+    from services.api.sandbox import extract_starter_questions
+
+    messy_html = """
+    <html>
+      <head>
+        <title>Adarsh — Full-Stack & AI Engineer</title>
+        <meta name="description" content="Portfolio showcasing open source AI tools and consulting work." />
+        <style>.hidden{display:none}</style>
+      </head>
+      <body>
+        <svg><text>IgnoredIconText</text></svg>
+        <section>
+          <h1>Featured Projects</h1>
+          <div><span>Available</span><span>for</span><span>select</span><span>consulting</span><span>work.</span>
+          <a href="#contact">Got</a><button>something</button><span>worth</span><span>building?</span></div>
+          <p>Built open source retrieval pipelines and billing APIs.</p>
+        </section>
+      </body>
+    </html>
+    """
+    extracted = _html_to_text(messy_html)
+    assert 'IgnoredIconText' not in extracted
+    assert 'Available for select consulting work.' in extracted
+    assert 'Got something worth building?' in extracted
+    assert '# Adarsh — Full-Stack & AI Engineer' in extracted
+
+    # Glued tokens and non-shop "open" words must not leak into Individual starter questions.
+    garbled = (
+        "Availableforselectconsultingwork&high-impactprojects.Gotsomethingworthbuilding?\n"
+        "Open source projects built with Python and FastAPI.\n"
+        "Experienced full-stack engineer."
+    )
+    prompts = extract_starter_questions(garbled, 'individual')
+    assert len(prompts) == 3
+    assert all('Availableforselect' not in p for p in prompts)
+    assert all('timings and how do I book' not in p for p in prompts)
+    assert 'What is your background and work experience?' in prompts
+
+    cleaned_file_text = clean_extracted_text("High-\nimpact\u200b work\r\nHeader\nHeader\n\n\nNext line.")
+    assert cleaned_file_text == "Highimpact work\nHeader\n\nNext line."

@@ -169,17 +169,17 @@ export default function LandingHero() {
     <AntigravityCanvas pulse={0} onWaveFrame={handleWaveFrame}/>
     <div className="hero-grid-lines" aria-hidden="true"/><div className="hero-vignette" aria-hidden="true"/>
     <div className="hero-stage">
-      <div className="hero-status-pill"><i/><b>AI AGENT WORKSPACE</b><span>For shops, stores, products, companies &amp; individuals</span></div>
-      <h1><WaveWords text="Turn your docs into" headline/><br/><em><WaveWords text="trusted answers." headline/></em></h1>
-      <p className="hero-description"><WaveWords text="Drop your website link, PDF, or business notes to test a branded AI agent in 15 seconds—then add workflows and publish anywhere."/></p>
+      <div className="hero-status-pill"><i/><b>60-SECOND AI AGENT BUILDER</b><span>For local shops, D2C stores, SaaS, agencies &amp; individuals</span></div>
+      <h1><WaveWords text="Build an AI agent for your business, store, or work —" headline/><br/><em><WaveWords text="in 60 seconds." headline/></em></h1>
+      <p className="hero-description"><WaveWords text="Upload your docs or paste your link. Your agent answers customers, captures leads, sells products, and gets smarter from real conversations."/></p>
       <div className="hero-actions">
         <a className="hero-primary" href="#try-instant-builder">Try live in 15s <ArrowRight size={17}/></a>
         <Link className="hero-secondary" href="/agents">Open workspace</Link>
       </div>
       <div className="hero-subproof">
         <span><CheckCircle2 size={15}/> No signup required to test</span>
-        <span><CheckCircle2 size={15}/> Replies cited from your sources</span>
-        <span><CheckCircle2 size={15}/> Shareable link &amp; site widget</span>
+        <span><CheckCircle2 size={15}/> Citations, lead capture &amp; workflows</span>
+        <span><CheckCircle2 size={15}/> Shareable link, QR poster &amp; embed</span>
       </div>
     </div>
   </section>;

@@ -56,6 +56,7 @@ def normalize_persona_config(value: dict | None) -> dict:
                 'price': str(card.get('price') or '').strip()[:32],
                 'badge': str(card.get('badge') or '').strip()[:24],
                 'description': str(card.get('description') or '').strip()[:140],
+                'image_url': _safe_http_url(card.get('image_url') or ''),
                 'url': _safe_http_url(card.get('url') or ''),
             })
 
@@ -98,22 +99,24 @@ def build_persona_workflow_graph(kind: str) -> dict:
         return {
             'nodes': [
                 node('start', 'start', 'Start', 50, 180),
-                node('intent', 'intent', 'Detect intent', 320, 180, {
+                node('intent', 'intent', 'Detect intent', 310, 180, {
                     'intents': [
+                        {'id': 'timings', 'name': 'Timings & Location', 'examples': ['hours', 'timing', 'open', 'close', 'location', 'address']},
+                        {'id': 'pricing', 'name': 'Prices & Menu', 'examples': ['price', 'cost', 'menu', 'fee', 'rates', 'packages']},
                         {'id': 'book', 'name': 'Book / Appointment', 'examples': ['book', 'appointment', 'slot', 'reserve', 'schedule']},
-                        {'id': 'info', 'name': 'Prices & Hours', 'examples': ['price', 'cost', 'hours', 'timing', 'location', 'menu']},
                     ]
                 }),
-                node('ask_name', 'capture', 'Collect name', 630, 55, {'variable': 'visitor_name', 'prompt': 'Great! What is your name for the booking?', 'validation': 'text'}),
-                node('ask_phone', 'capture', 'Collect phone', 920, 55, {'variable': 'phone', 'prompt': 'What phone or WhatsApp number should we confirm on?', 'validation': 'text'}),
-                node('confirm', 'message', 'Booking confirmation', 1200, 55, {'text': 'Thanks {{visitor_name}}! We noted your booking inquiry on {{phone}} and will confirm shortly.'}),
-                node('knowledge', 'knowledge', 'Search shop info', 630, 290, {'query': '{{message}}'}),
-                node('end', 'end', 'End', 1480, 180),
+                node('ask_name', 'capture', 'Collect name', 620, 55, {'variable': 'visitor_name', 'prompt': 'Great! What is your name for the booking?', 'validation': 'text'}),
+                node('ask_phone', 'capture', 'Collect phone', 910, 55, {'variable': 'phone', 'prompt': 'What phone or WhatsApp number should we confirm on?', 'validation': 'text'}),
+                node('confirm', 'message', 'Booking confirmation', 1190, 55, {'text': 'Thanks {{visitor_name}}! We noted your booking inquiry on {{phone}} and will confirm shortly.'}),
+                node('knowledge', 'knowledge', 'Search shop info', 620, 295, {'query': '{{message}}'}),
+                node('end', 'end', 'End', 1470, 180),
             ],
             'edges': [
                 edge('start', 'intent'),
                 edge('intent', 'ask_name', 'book'),
-                edge('intent', 'knowledge', 'info'),
+                edge('intent', 'knowledge', 'timings'),
+                edge('intent', 'knowledge', 'pricing'),
                 edge('intent', 'knowledge', 'default'),
                 edge('ask_name', 'ask_phone'),
                 edge('ask_phone', 'confirm'),
@@ -125,26 +128,38 @@ def build_persona_workflow_graph(kind: str) -> dict:
     if kind == 'lead_capture':
         return {
             'nodes': [
-                node('start', 'start', 'Start', 50, 180),
-                node('intent', 'intent', 'Detect intent', 320, 180, {
+                node('start', 'start', 'Start', 40, 180),
+                node('intent', 'intent', 'Detect intent', 280, 180, {
                     'intents': [
                         {'id': 'quote', 'name': 'Quote / Demo / Contact', 'examples': ['quote', 'demo', 'call', 'hire', 'work with you', 'contact', 'proposal']},
                     ]
                 }),
-                node('ask_name', 'capture', 'Collect name', 630, 65, {'variable': 'visitor_name', 'prompt': "I'd love to connect you with our team! What is your name?", 'validation': 'text'}),
-                node('ask_email', 'capture', 'Collect email', 920, 65, {'variable': 'email', 'prompt': 'What is the best email address to reach you?', 'validation': 'email'}),
-                node('ask_need', 'capture', 'Collect requirement', 1210, 65, {'variable': 'need', 'prompt': 'Briefly, what are you looking to achieve or need help with?', 'validation': 'text'}),
-                node('confirm', 'message', 'Lead confirmation', 1490, 65, {'text': 'Thank you, {{visitor_name}}! Your inquiry has been logged for {{email}}. Our team will follow up with you shortly.'}),
-                node('knowledge', 'knowledge', 'Search company info', 630, 295, {'query': '{{message}}'}),
-                node('end', 'end', 'End', 1750, 180),
+                node('intro', 'message', 'Welcome & intro', 540, 60, {'text': 'Happy to connect you with our team or schedule a quick demo.'}),
+                node('ask_name', 'capture', 'Collect name', 800, 60, {'variable': 'visitor_name', 'prompt': 'What is your full name?', 'validation': 'text'}),
+                node('ask_email', 'capture', 'Collect email', 1060, 60, {'variable': 'email', 'prompt': 'What is the best email address to reach you?', 'validation': 'email'}),
+                node('ask_need', 'capture', 'Collect requirement', 1320, 60, {'variable': 'need', 'prompt': 'Briefly, what are you looking to achieve or need help with?', 'validation': 'text'}),
+                node('webhook', 'api', 'Notify CRM / Slack webhook', 1580, 60, {
+                    'url': 'https://hooks.example.com/leads',
+                    'method': 'POST',
+                    'headers': {},
+                    'body': {'name': '{{visitor_name}}', 'email': '{{email}}', 'need': '{{need}}'},
+                    'variable': 'webhook_result',
+                    'error_message': 'Logged inquiry in Lead Inbox.',
+                }),
+                node('confirm', 'message', 'Lead confirmation', 1850, 60, {'text': 'Thank you, {{visitor_name}}! Your inquiry has been logged for {{email}}. Our team will follow up with you shortly.'}),
+                node('knowledge', 'knowledge', 'Search company info', 540, 300, {'query': '{{message}}'}),
+                node('end', 'end', 'End', 2110, 180),
             ],
             'edges': [
                 edge('start', 'intent'),
-                edge('intent', 'ask_name', 'quote'),
+                edge('intent', 'intro', 'quote'),
                 edge('intent', 'knowledge', 'default'),
+                edge('intro', 'ask_name'),
                 edge('ask_name', 'ask_email'),
                 edge('ask_email', 'ask_need'),
-                edge('ask_need', 'confirm'),
+                edge('ask_need', 'webhook'),
+                edge('webhook', 'confirm'),
+                edge('webhook', 'confirm', 'error'),
                 edge('confirm', 'end'),
                 edge('knowledge', 'end'),
             ],
@@ -154,22 +169,24 @@ def build_persona_workflow_graph(kind: str) -> dict:
         return {
             'nodes': [
                 node('start', 'start', 'Start', 50, 175),
-                node('intent', 'intent', 'Detect intent', 320, 175, {
+                node('intent', 'intent', 'Detect intent', 310, 175, {
                     'intents': [
-                        {'id': 'recommend', 'name': 'Product Finder', 'examples': ['recommend', 'suggest', 'which product', 'best for', 'gift', 'compare']},
+                        {'id': 'recommend', 'name': 'Product / Service Finder', 'examples': ['recommend', 'suggest', 'which product', 'best for', 'gift', 'compare', 'budget']},
                     ]
                 }),
-                node('ask_pref', 'capture', 'Ask preference', 640, 65, {'variable': 'preference', 'prompt': 'Tell me what you are looking for (skin type, goal, or budget) so I can match the best option:', 'validation': 'text'}),
-                node('recommend_kb', 'knowledge', 'Recommend from catalog', 950, 65, {'query': '{{preference}} {{original_message}}'}),
-                node('general_kb', 'knowledge', 'Search store info', 640, 290, {'query': '{{message}}'}),
-                node('end', 'end', 'End', 1250, 175),
+                node('ask_pref', 'capture', 'Ask need & budget', 620, 65, {'variable': 'preference', 'prompt': 'Tell me what you are looking for (need, goal, or budget) so I can match the best option:', 'validation': 'text'}),
+                node('recommend_kb', 'knowledge', 'Match from catalog', 920, 65, {'query': '{{preference}} {{original_message}}'}),
+                node('cta', 'message', 'Next step & CTA link', 1210, 65, {'text': 'Want to see full details, pricing, or checkout? Ask for the direct page link or compare another option.'}),
+                node('general_kb', 'knowledge', 'Search store info', 620, 295, {'query': '{{message}}'}),
+                node('end', 'end', 'End', 1500, 175),
             ],
             'edges': [
                 edge('start', 'intent'),
                 edge('intent', 'ask_pref', 'recommend'),
                 edge('intent', 'general_kb', 'default'),
                 edge('ask_pref', 'recommend_kb'),
-                edge('recommend_kb', 'end'),
+                edge('recommend_kb', 'cta'),
+                edge('cta', 'end'),
                 edge('general_kb', 'end'),
             ],
         }
@@ -620,6 +637,7 @@ async def create_bot_from_persona(
         dispatch(tasks, doc.id)
 
     db.refresh(doc)
+    db.refresh(bot)
     if has_custom_source and doc.status == 'READY' and doc.content:
         derived_prompts = extract_starter_questions(doc.content, bp['id'])
         if derived_prompts:

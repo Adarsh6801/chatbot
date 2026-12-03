@@ -1,38 +1,134 @@
 import asyncio
+import html
 import io
 import ipaddress
+import json
 import re
 import socket
 import zipfile
 import time
 from sqlalchemy import update, or_, and_
 from html.parser import HTMLParser
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from xml.etree import ElementTree
 import httpx
-from .database import Session, Document, Chunk, EvalRun
+from .database import Bot, Session, Document, Chunk, EvalRun
 from .rag import chunk_text, embed, evaluate, summarize_document_outline
 
 MAX_BYTES = 10 * 1024 * 1024
 
+_SKIP_HTML_TAGS = {'script', 'style', 'noscript', 'svg', 'template', 'iframe'}
+_BLOCK_HTML_TAGS = {
+    'p', 'br', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'li', 'ul', 'ol', 'section', 'article', 'header', 'footer',
+    'aside', 'main', 'blockquote', 'pre', 'tr', 'dt', 'dd', 'hr',
+    'figure', 'figcaption',
+}
+_INLINE_SPACE_TAGS = {
+    'span', 'a', 'button', 'label', 'td', 'th',
+    'strong', 'b', 'em', 'i', 'small', 'code', 'time',
+}
+_ZERO_WIDTH_RE = re.compile(r'[\u200b\u200c\u200d\ufeff]')
+
+
+def clean_extracted_text(raw_text: str, *, preserve_layout: bool = False) -> str:
+    """Normalize extracted document/web text so chunks and prompts stay clean and readable."""
+    text = _ZERO_WIDTH_RE.sub('', raw_text or '').replace('\xa0', ' ')
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    text = re.sub(r'([a-z]{2,})-\n([a-z]{2,})', r'\1\2', text)
+    lines: list[str] = []
+    prev_non_empty = ''
+    for raw_line in text.splitlines():
+        line = re.sub(r'[ \t]{3,}' if preserve_layout else r'[ \t]+', '  ' if preserve_layout else ' ', raw_line).strip()
+        if not preserve_layout:
+            line = re.sub(r' +([,.;:!?])', r'\1', line)
+            line = re.sub(r'([(\[{]) +', r'\1', line)
+        if not line:
+            if lines and lines[-1] != '':
+                lines.append('')
+            continue
+        if line == prev_non_empty and len(line) < 90:
+            continue
+        lines.append(line)
+        prev_non_empty = line
+    return re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
+
+
 class TextHTML(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.parts, self.hidden = [], 0
+        self.parts: list[str] = []
+        self._skip_stack: list[str] = []
+        self._in_title = False
+        self.title_parts: list[str] = []
+        self.meta_description = ''
+
+    def _emit_space(self) -> None:
+        if self.parts and not self.parts[-1].endswith((' ', '\n', '\t')):
+            self.parts.append(' ')
+
+    def _emit_newline(self) -> None:
+        if self.parts and not self.parts[-1].endswith('\n'):
+            self.parts.append('\n')
+
     def handle_starttag(self, tag, attrs):
-        if tag in ('script', 'style', 'noscript'): self.hidden += 1
-        if tag in ('p', 'br', 'div', 'h1', 'h2', 'li'): self.parts.append('\n')
+        tag_l = tag.lower()
+        attr_map = {k.lower(): (v or '') for k, v in attrs}
+        if tag_l == 'meta' and not self.meta_description:
+            mkey = (attr_map.get('name') or attr_map.get('property') or '').lower()
+            if mkey in ('description', 'og:description') and attr_map.get('content'):
+                self.meta_description = html.unescape(attr_map['content']).strip()
+        if tag_l == 'title':
+            self._in_title = True
+            return
+        if tag_l in _SKIP_HTML_TAGS or 'hidden' in attr_map:
+            self._skip_stack.append(tag_l)
+            return
+        if self._skip_stack:
+            return
+        if tag_l in _BLOCK_HTML_TAGS:
+            self._emit_newline()
+            if tag_l in ('h1', 'h2', 'h3'):
+                self.parts.append('#' * int(tag_l[1]) + ' ')
+            elif tag_l == 'li':
+                self.parts.append('- ')
+        elif tag_l in _INLINE_SPACE_TAGS:
+            self._emit_space()
+
+    def handle_startendtag(self, tag, attrs):
+        tag_l = tag.lower()
+        if tag_l in ('br', 'hr') and not self._skip_stack:
+            self._emit_newline()
+
     def handle_endtag(self, tag):
-        if tag in ('script', 'style', 'noscript') and self.hidden: self.hidden -= 1
+        tag_l = tag.lower()
+        if tag_l == 'title':
+            self._in_title = False
+            return
+        if self._skip_stack:
+            if tag_l in self._skip_stack:
+                idx = len(self._skip_stack) - 1 - self._skip_stack[::-1].index(tag_l)
+                del self._skip_stack[idx:]
+            return
+        if tag_l in _BLOCK_HTML_TAGS:
+            self._emit_newline()
+        elif tag_l in _INLINE_SPACE_TAGS:
+            self._emit_space()
+
     def handle_data(self, data):
-        if not self.hidden: self.parts.append(data)
+        if self._in_title:
+            self.title_parts.append(html.unescape(data))
+            return
+        if not self._skip_stack:
+            self.parts.append(html.unescape(data))
+
 
 def parse_file(name, raw):
     extension = name.rsplit('.', 1)[-1].lower()
     if len(raw) > MAX_BYTES: raise ValueError('Files must be smaller than 10 MB.')
     if extension in ('txt', 'md'):
         if b'\x00' in raw: raise ValueError('The file is not a text document.')
-        return raw.decode('utf-8-sig')
+        return clean_extracted_text(raw.decode('utf-8-sig'))
     if extension == 'pdf':
         if not raw.startswith(b'%PDF-'): raise ValueError('Invalid PDF file signature.')
         from pypdf import PdfReader
@@ -47,8 +143,7 @@ def parse_file(name, raw):
                 text = ''
             if not text.strip():
                 text = page.extract_text() or ''
-            lines = [re.sub(r'[ \t]{3,}', '  ', line.rstrip()) for line in text.splitlines()]
-            cleaned = re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
+            cleaned = clean_extracted_text(text, preserve_layout=True)
             if cleaned:
                 pages.append(f'[Page {idx}]\n{cleaned}')
         return '\n\n'.join(pages)
@@ -60,15 +155,17 @@ def parse_file(name, raw):
             xml = archive.read('word/document.xml')
         tree = ElementTree.fromstring(xml)
         ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
-        return '\n'.join(''.join(t.text or '' for t in p.findall('.//w:t', ns)) for p in tree.findall('.//w:p', ns))
+        raw_paragraphs = '\n'.join(''.join(t.text or '' for t in p.findall('.//w:t', ns)) for p in tree.findall('.//w:p', ns))
+        return clean_extracted_text(raw_paragraphs)
     raise ValueError('Supported formats: PDF, DOCX, TXT, and Markdown.')
 
-async def fetch_url(url):
+async def _fetch_public_bytes(url: str, allowed_types: tuple[str, ...] = ('text/html', 'text/plain')) -> tuple[bytes, str]:
     """Pin public DNS results to prevent redirects and DNS rebinding into private networks."""
     parsed = urlparse(url)
     if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError('Enter a public HTTP or HTTPS URL.')
-    if parsed.port not in (None, 80, 443): raise ValueError('Only standard HTTP and HTTPS ports are allowed.')
+    if parsed.port not in (None, 80, 443):
+        raise ValueError('Only standard HTTP and HTTPS ports are allowed.')
     host = parsed.hostname.encode('idna').decode()
     port = parsed.port or (443 if parsed.scheme == 'https' else 80)
     addresses = await asyncio.to_thread(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
@@ -81,18 +178,271 @@ async def fetch_url(url):
     path = parsed.path or '/'
     target = f'{parsed.scheme}://{numeric_host}{path}' + ('?' + parsed.query if parsed.query else '')
     async with httpx.AsyncClient(timeout=20, follow_redirects=False, trust_env=False) as client:
-        async with client.stream('GET', target, headers={'Host': host, 'User-Agent': 'AgentForge/1.0'}, extensions={'sni_hostname': host}) as response:
-            if response.is_redirect: raise ValueError('Use the final URL; redirects are not followed for security.')
+        async with client.stream(
+            'GET',
+            target,
+            headers={'Host': host, 'User-Agent': 'AgentForge/1.0'},
+            extensions={'sni_hostname': host},
+        ) as response:
+            if response.is_redirect:
+                raise ValueError('Use the final URL; redirects are not followed for security.')
             response.raise_for_status()
-            if 'text/html' not in response.headers.get('content-type', '') and 'text/plain' not in response.headers.get('content-type', ''):
-                raise ValueError('The URL must return HTML or plain text.')
+            ctype = response.headers.get('content-type', '').lower()
+            if not any(kind in ctype for kind in allowed_types):
+                raise ValueError('The URL returned an unsupported content type.')
             raw = bytearray()
             async for block in response.aiter_bytes():
                 raw.extend(block)
-                if len(raw) > MAX_BYTES: raise ValueError('Website content exceeds 10 MB.')
+                if len(raw) > MAX_BYTES:
+                    raise ValueError('Website content exceeds 10 MB.')
+    return bytes(raw), ctype
+
+
+def _html_to_text(raw_html: str) -> str:
     parser = TextHTML()
-    parser.feed(raw.decode('utf-8', errors='replace'))
-    return re.sub(r'[ \t]+', ' ', ''.join(parser.parts)).strip()
+    parser.feed(raw_html)
+    body = clean_extracted_text(''.join(parser.parts))
+    header_bits: list[str] = []
+    title = re.sub(r'\s+', ' ', ''.join(parser.title_parts)).strip()
+    if title and title.lower() not in body[:300].lower():
+        header_bits.append(f'# {title}')
+    meta_desc = re.sub(r'\s+', ' ', parser.meta_description).strip()
+    if meta_desc and meta_desc.lower() not in body[:500].lower():
+        header_bits.append(meta_desc)
+    if header_bits and body:
+        return '\n'.join(header_bits) + '\n\n' + body
+    return '\n'.join(header_bits) or body
+
+
+def _resolve_public_http_url(candidate: str, base_url: str = '') -> str:
+    text = str(candidate or '').strip()
+    if not text:
+        return ''
+    if text.startswith('//') and base_url:
+        scheme = urlparse(base_url).scheme or 'https'
+        text = f'{scheme}:{text}'
+    elif base_url and not text.startswith(('http://', 'https://', 'data:', 'javascript:')):
+        text = urljoin(base_url, text)
+    parsed = urlparse(text)
+    if parsed.scheme in ('http', 'https') and parsed.netloc:
+        return text[:500]
+    return ''
+
+
+def _format_price_text(raw_price, currency: str = '') -> str:
+    if raw_price is None or str(raw_price).strip() == '':
+        return ''
+    amount_str = str(raw_price).strip()
+    try:
+        val = float(amount_str)
+        amount_str = str(int(val)) if val.is_integer() else f'{val:.2f}'
+    except ValueError:
+        pass
+    symbols = {'USD': '$', 'INR': '₹', 'EUR': '€', 'GBP': '£'}
+    cur = (currency or '').strip().upper()
+    if cur in symbols:
+        return f'{symbols[cur]}{amount_str}'[:32]
+    if cur:
+        return f'{cur} {amount_str}'[:32]
+    return amount_str[:32]
+
+
+def _pick_image_value(image_field, base_url: str) -> str:
+    if isinstance(image_field, str):
+        return _resolve_public_http_url(image_field, base_url)
+    if isinstance(image_field, list):
+        for entry in image_field:
+            found = _pick_image_value(entry, base_url)
+            if found:
+                return found
+    elif isinstance(image_field, dict):
+        for key in ('url', 'src', 'contentUrl'):
+            if image_field.get(key):
+                return _resolve_public_http_url(str(image_field[key]), base_url)
+    return ''
+
+
+def _collect_ld_products(payload, items: list[dict]) -> None:
+    if isinstance(payload, list):
+        for entry in payload:
+            _collect_ld_products(entry, items)
+        return
+    if not isinstance(payload, dict):
+        return
+    kind = payload.get('@type')
+    kinds = [kind] if isinstance(kind, str) else list(kind or [])
+    if any(str(k).lower().endswith('product') for k in kinds):
+        items.append(payload)
+    for key in ('@graph', 'itemListElement', 'mainEntity', 'item'):
+        if key in payload:
+            _collect_ld_products(payload[key], items)
+
+
+def extract_products_from_html(raw_html: str, base_url: str, max_items: int = 4) -> list[dict]:
+    """Extract up to `max_items` structured product cards (with image, price, URL) from HTML metadata."""
+    products: list[dict] = []
+    seen_titles: set[str] = set()
+
+    def push_card(card: dict) -> None:
+        title = re.sub(r'\s+', ' ', html.unescape(str(card.get('title') or ''))).strip()[:80]
+        if not title or title.lower() in seen_titles or len(products) >= max_items:
+            return
+        seen_titles.add(title.lower())
+        desc_raw = _html_to_text(html.unescape(str(card.get('description') or '')))
+        desc = re.sub(r'\s+', ' ', desc_raw).strip()[:140]
+        products.append({
+            'title': title,
+            'price': str(card.get('price') or '').strip()[:32],
+            'badge': str(card.get('badge') or '').strip()[:24],
+            'description': desc,
+            'image_url': _resolve_public_http_url(card.get('image_url') or '', base_url),
+            'url': _resolve_public_http_url(card.get('url') or base_url, base_url),
+        })
+
+    for match in re.finditer(
+        r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+        raw_html,
+        flags=re.I | re.S,
+    ):
+        blob = match.group(1).strip()
+        if not blob:
+            continue
+        try:
+            data = json.loads(blob)
+        except Exception:
+            continue
+        found: list[dict] = []
+        _collect_ld_products(data, found)
+        for item in found:
+            offers = item.get('offers')
+            if isinstance(offers, list) and offers:
+                offers = offers[0]
+            price_text = ''
+            badge_text = 'Featured'
+            if isinstance(offers, dict):
+                price_val = offers.get('price') or offers.get('lowPrice')
+                currency = offers.get('priceCurrency') or ''
+                price_text = _format_price_text(price_val, currency)
+                avail = str(offers.get('availability') or '')
+                if 'OutOfStock' in avail:
+                    badge_text = 'Out of stock'
+                elif 'InStock' in avail:
+                    badge_text = 'Popular'
+            push_card({
+                'title': item.get('name'),
+                'price': price_text,
+                'badge': badge_text,
+                'description': item.get('description') or '',
+                'image_url': _pick_image_value(item.get('image'), base_url),
+                'url': item.get('url') or base_url,
+            })
+
+    if len(products) < max_items:
+        meta: dict[str, str] = {}
+        for tag in re.finditer(r'<meta\b([^>]+)>', raw_html, flags=re.I):
+            attrs = dict(re.findall(r'([a-zA-Z0-9:_-]+)\s*=\s*["\']([^"\']*)["\']', tag.group(1)))
+            key = (attrs.get('property') or attrs.get('name') or '').lower()
+            if key and attrs.get('content'):
+                meta[key] = html.unescape(attrs['content'])
+        is_product_meta = (
+            'product' in meta.get('og:type', '').lower()
+            or 'product:price:amount' in meta
+            or 'og:price:amount' in meta
+        )
+        if is_product_meta and meta.get('og:title'):
+            price_val = meta.get('product:price:amount') or meta.get('og:price:amount') or ''
+            cur = meta.get('product:price:currency') or meta.get('og:price:currency') or ''
+            push_card({
+                'title': meta.get('og:title'),
+                'price': _format_price_text(price_val, cur),
+                'badge': 'Featured',
+                'description': meta.get('og:description') or meta.get('description') or '',
+                'image_url': meta.get('og:image:secure_url') or meta.get('og:image') or '',
+                'url': meta.get('og:url') or base_url,
+            })
+
+    return products
+
+
+async def fetch_shopify_products(store_url: str, max_items: int = 4) -> list[dict]:
+    """Best-effort fetch of `/products.json` for Shopify-backed stores using SSRF-safe public fetch."""
+    parsed = urlparse(store_url)
+    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+        return []
+    origin = f'{parsed.scheme}://{parsed.netloc}'
+    try:
+        raw, _ = await _fetch_public_bytes(f'{origin}/products.json?limit={max_items}', ('application/json', 'text/json'))
+        data = json.loads(raw.decode('utf-8', errors='replace'))
+    except Exception:
+        return []
+
+    currency = str(data.get('currency') or '')
+    items: list[dict] = []
+    for prod in (data.get('products') or [])[:max_items]:
+        if not isinstance(prod, dict):
+            continue
+        title = str(prod.get('title') or '').strip()[:80]
+        if not title:
+            continue
+        variants = prod.get('variants') or []
+        first_var = variants[0] if variants and isinstance(variants[0], dict) else {}
+        images = prod.get('images') or []
+        first_img = images[0] if images and isinstance(images[0], dict) else {}
+        img_url = _resolve_public_http_url(str(first_img.get('src') or ''), origin)
+        handle = str(prod.get('handle') or '').strip()
+        prod_url = f'{origin}/products/{handle}' if handle else origin
+        desc = re.sub(r'\s+', ' ', _html_to_text(html.unescape(str(prod.get('body_html') or '')))).strip()[:140]
+        items.append({
+            'title': title,
+            'price': _format_price_text(first_var.get('price'), currency),
+            'badge': 'Bestseller' if len(items) == 0 else 'Featured',
+            'description': desc,
+            'image_url': img_url,
+            'url': prod_url[:500],
+        })
+    return items
+
+
+def format_products_catalog_text(products: list[dict]) -> str:
+    """Serialize extracted products into clean RAG text so answers include accurate catalog facts."""
+    if not products:
+        return ''
+    lines = ['Extracted Product Catalog:']
+    for item in products:
+        price_part = f" ({item['price']})" if item.get('price') else ''
+        desc_part = f": {item['description']}" if item.get('description') else ''
+        url_part = f" [Link: {item['url']}]" if item.get('url') else ''
+        lines.append(f"- {item['title']}{price_part}{desc_part}{url_part}")
+    return '\n'.join(lines)
+
+
+async def fetch_url(url):
+    raw, _ = await _fetch_public_bytes(url, ('text/html', 'text/plain'))
+    return _html_to_text(raw.decode('utf-8', errors='replace'))
+
+
+_DEFAULT_FETCH_URL = fetch_url
+
+
+async def fetch_url_with_products(url: str, *, include_products: bool = False) -> tuple[str, list[dict]]:
+    """Fetch public webpage text and optionally extract product cards with image URLs."""
+    if fetch_url is not _DEFAULT_FETCH_URL:
+        return await fetch_url(url), []
+
+    raw, ctype = await _fetch_public_bytes(url, ('text/html', 'text/plain'))
+    raw_text = raw.decode('utf-8', errors='replace')
+    cleaned_text = _html_to_text(raw_text) if 'text/html' in ctype else raw_text.strip()
+    if not include_products or 'text/html' not in ctype:
+        return cleaned_text, []
+
+    products = extract_products_from_html(raw_text, url, max_items=4)
+    if not products:
+        products = await fetch_shopify_products(url, max_items=4)
+    if products:
+        catalog_text = format_products_catalog_text(products)
+        if catalog_text:
+            cleaned_text = f'{cleaned_text}\n\n{catalog_text}'.strip() if cleaned_text else catalog_text
+    return cleaned_text, products
 
 def eval_bot(db, bot_id):
     chunks = db.query(Chunk).filter_by(bot_id=bot_id).all()
@@ -113,7 +463,18 @@ async def ingest(document_id):
                 doc.status = 'PROCESSING'
                 doc.error = None
                 db.commit()
-                content = await fetch_url(doc.source_uri) if doc.source_type == 'url' else doc.content
+                bot = db.get(Bot, doc.bot_id)
+                is_ecom = bool(
+                    bot and ((bot.widget_config or {}).get('persona') or {}).get('persona_id') == 'ecommerce'
+                )
+                extracted_products: list[dict] = []
+                if doc.source_type == 'url':
+                    content, extracted_products = await fetch_url_with_products(
+                        doc.source_uri,
+                        include_products=is_ecom,
+                    )
+                else:
+                    content = doc.content
                 if not content.strip(): raise ValueError('No readable text found. Scanned PDFs need OCR before upload.')
                 chunks = chunk_text(content)
                 if len(chunks) > 1000: raise ValueError('Document exceeds 1000 chunks.')
@@ -129,6 +490,20 @@ async def ingest(document_id):
                 db.expire_all()
                 doc = db.get(Document, document_id)
                 if not doc: return
+                bot = db.get(Bot, doc.bot_id)
+                if is_ecom and extracted_products and bot:
+                    widget_cfg = dict(bot.widget_config or {})
+                    persona_cfg = dict(widget_cfg.get('persona') or {})
+                    if not persona_cfg.get('showcase_cards'):
+                        from .personas import normalize_persona_config
+
+                        persona_cfg['showcase_cards'] = extracted_products[:4]
+                        widget_cfg['persona'] = normalize_persona_config(persona_cfg)
+                        bot.widget_config = widget_cfg
+                        if not bot.published and isinstance(bot.published_config, dict):
+                            snap = dict(bot.published_config)
+                            snap['widget_config'] = widget_cfg
+                            bot.published_config = snap
                 db.query(Chunk).filter_by(document_id=doc.id).delete()
                 db.add_all([Chunk(bot_id=doc.bot_id, document_id=doc.id, content=text, embedding=vector, embedding_model=model, ordinal=ordinal) for (ordinal, text), vector in zip(chunk_rows, vectors)])
                 doc.content, doc.chunk_count, doc.status = content, len(chunks), 'READY'

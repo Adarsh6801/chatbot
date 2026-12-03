@@ -248,22 +248,66 @@
 }
 
 .persona-checklist {
+  display: grid;
+  gap: 12px;
+  padding: 15px 18px;
+  margin-bottom: 18px;
+  border-radius: 14px;
+  background: #f6f9ef;
+  border: 1px solid #dce6c9;
+}
+
+.persona-checklist-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 13px 16px;
-  margin-bottom: 18px;
-  border-radius: 12px;
-  background: #f6f9ef;
-  border: 1px solid #dce6c9;
+}
+
+.persona-checklist-kicker {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #485e2b;
+  margin-bottom: 6px;
+}
+
+.persona-progress-track {
+  width: min(260px, 68vw);
+  height: 7px;
+  border-radius: 999px;
+  background: #e1ead0;
+  overflow: hidden;
+}
+
+.persona-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #5d8c2f 0%, #86be38 100%);
+  transition: width 0.25s ease;
+}
+
+.persona-checklist-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.persona-checklist-actions .secondary,
+.persona-checklist-actions .primary {
+  margin: 0;
+  padding: 7px 12px;
+  font-size: 12px;
+  min-height: 34px;
 }
 
 .persona-checklist-steps {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 9px;
 }
 
 .persona-step-pill {

@@ -187,3 +187,53 @@ scripts/              Local launch helper
 | **Call an API** | Makes a server-side request to the configured public HTTP(S) endpoint. It can use captured values in the URL or request body, save the result for later nodes, and follow success or error routes. |
 | **Search knowledge** | Searches this agent’s indexed documents for the configured question, normally `{{message}}`, and responds with evidence/citations or abstains if evidence is weak. |
 | **End** | Stops the current workflow run. Saved conversation values can be available to later messages in that conversation. |
+
+
+
+
+currently i have this pricing lists
+Free
+Free
+Start building for free.
+
+1 agents
+10 knowledge sources
+100,000 tokens per billing period
+Citations, analytics & embed widget
+Current plan
+FOR GROWING TEAMS
+Starter
+INR 499
+Subscription pricing is shown at checkout.
+
+2 agents
+25 knowledge sources
+1,000,000 tokens per billing period
+Citations, analytics & embed widget
+Subscribe to Starter
+Pro
+INR 1499
+Subscription pricing is shown at checkout.
+
+10 agents
+100 knowledge sources
+5,000,000 tokens per billing period
+Citations, analytics & embed widget
+Subscribe to Pro
+Team
+INR 3999
+Subscription pricing is shown at checkout.
+
+50 agents
+10 knowledge sources
+15,000,000 tokens per billing period
+Citations, analytics & embed widget
+Subscribe to Team
+
+
+but I needed much more flexible give me idea according to your knowledge in application some features only needed specific subscribed users that how I needed to maintain give me idea for example support action only applicable to the users who any subscribed and another thing logically no company is going to create 50 bot but in the same price we needed to add some features to that person only like that
+
+
+
+could you please make the full application website must responsive means full responsive 
+

@@ -23,9 +23,9 @@ import "./antigravity.css";
 import "./features/features.css";
 
 export const metadata = {
-  title: "Sloty — AI support grounded in your knowledge",
+  title: "Sloty — Build an AI agent for your business, store, or work in 60 seconds",
   description:
-    "Turn your documents, policies, and help guides into a branded AI support agent with cited answers, visual workflows, and instant website embedding.",
+    "Upload your docs or paste your link. Your agent answers customers, captures leads, sells products, shares via QR or widget, and gets smarter from real conversations.",
 };
 
 const features = [
@@ -63,19 +63,19 @@ const features = [
 
 const useCases = [
   {
-    tag: "CUSTOMER SUPPORT",
-    title: "24/7 helpdesk grounded in your policies",
-    copy: "Let visitors ask about refunds, shipping, pricing, or troubleshooting and get instant answers backed by your real help articles.",
+    tag: "LOCAL SHOPS & CLINICS",
+    title: "Timings, menus & counter QR bookings",
+    copy: "Print a QR poster for your shop desk or bill so customers scan to check prices, book slots, or jump straight to WhatsApp.",
   },
   {
-    tag: "PRODUCT & DOCS",
-    title: "Interactive guide for complex products",
-    copy: "Turn long user manuals, onboarding PDFs, and API guides into a conversational assistant that points users straight to the right section.",
+    tag: "E-COMMERCE & D2C",
+    title: "Product advisor & order lookup workflows",
+    copy: "Recommend bundles, show featured product cards inside chat, and connect order tracking APIs to slash repetitive shipping DMs.",
   },
   {
-    tag: "TEAM & OPERATIONS",
-    title: "Consistent internal & client answers",
-    copy: "Share a clean hosted chat link for employee handbooks, course materials, or client portals without repeating the same replies.",
+    tag: "SAAS, AGENCIES & INDIVIDUALS",
+    title: "Lead capture, cited /docs & resume links",
+    copy: "Capture qualified leads into your inbox, verify every SaaS answer with citations, or share an interactive portfolio or study tutor link.",
   },
 ];
 
@@ -112,13 +112,12 @@ export default function LandingPage() {
         <section className="purpose-section" aria-label="What this application does">
           <div className="purpose-grid">
             <div className="purpose-copy">
-              <span className="marketing-kicker">WHAT THIS APPLICATION DOES</span>
-              <h2>A complete workspace to build, test, and publish reliable AI assistants</h2>
+              <span className="marketing-kicker">BUILT FOR REAL OUTCOMES</span>
+              <h2>One AI agent workspace for customer replies, leads, sales, and personal work</h2>
               <p>
-                Generic chatbots guess when they do not know something. This platform lets you
-                create custom AI agents trained strictly on your own documents, websites, and
-                workflows — so customers get accurate, verifiable answers on your website or via a
-                shareable link.
+                Generic chatbots guess when information is missing. Here you upload your PDFs or
+                paste your URL, pick a business workflow — bookings, product advice, lead capture, or
+                tutoring — and launch with a website widget, shareable link, or printable QR poster.
               </p>
               <div className="purpose-points">
                 <div className="purpose-point">
@@ -291,10 +290,10 @@ export default function LandingPage() {
               </article>
               <article className="marketing-step">
                 <span>03 / GO LIVE</span>
-                <h3>Publish and improve</h3>
+                <h3>Share, embed, or print QR</h3>
                 <p>
-                  Share your hosted link or embed the widget, inspect transcripts, and resolve gaps
-                  in Improve.
+                  Share your `/chat/[slug]` link, download a counter QR poster, embed the website
+                  widget, and get smarter from real conversations.
                 </p>
               </article>
             </div>
@@ -303,12 +302,12 @@ export default function LandingPage() {
 
         <section className="marketing-cta">
           <div>
-            <span className="marketing-kicker">YOUR KNOWLEDGE, READY TO HELP</span>
-            <h2>Make every answer useful and easy to trust.</h2>
-            <p>Create an agent, add a source, and try your first grounded answer in minutes.</p>
+            <span className="marketing-kicker">LAUNCH IN 60 SECONDS</span>
+            <h2>Ready for your shop, store, product, agency, or portfolio.</h2>
+            <p>Upload your docs or paste your link — test before signing up, then go live anywhere.</p>
           </div>
           <Link className="marketing-btn primary" data-magnetic href="/agents">
-            Open your workspace <ArrowRight size={15} />
+            Build your AI agent <ArrowRight size={15} />
           </Link>
         </section>
 

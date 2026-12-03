@@ -34,26 +34,42 @@ export function AgentLaunchChecklist({
   const step3Done = Boolean(bot.published);
   if (step1Done && step2Done && step3Done) return null;
 
+  const completedCount = Number(step1Done) + Number(step2Done) + Number(step3Done);
+  const progressPct = Math.round((completedCount / 3) * 100);
+
   return (
-    <div className="persona-checklist" aria-label="Quick launch checklist">
+    <div className="persona-checklist" aria-label="Go live checklist">
+      <div className="persona-checklist-head">
+        <div>
+          <span className="persona-checklist-kicker">GO LIVE CHECKLIST · {completedCount}/3 COMPLETE</span>
+          <div className="persona-progress-track" role="progressbar" aria-valuenow={completedCount} aria-valuemin={0} aria-valuemax={3}>
+            <div className="persona-progress-fill" style={{ width: `${Math.max(progressPct, 8)}%` }} />
+          </div>
+        </div>
+        <div className="persona-checklist-actions">
+          <button type="button" className="secondary" onClick={() => onNavigateTab("Deploy")}>
+            <QrCode size={14} /> QR &amp; Share Link
+          </button>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => onNavigateTab(!step1Done ? "Knowledge" : !step2Done ? "Playground" : "Deploy")}
+          >
+            {!step1Done ? "1. Teach your agent" : !step2Done ? "2. Test 1 question" : "3. Go live now"}
+          </button>
+        </div>
+      </div>
       <div className="persona-checklist-steps">
         <button type="button" className={`persona-step-pill${step1Done ? " done" : ""}`} onClick={() => onNavigateTab("Knowledge")}>
-          <CheckCircle2 size={13} /> 1. Knowledge ({bot.documents})
+          <CheckCircle2 size={13} /> 1. Teach your agent ({bot.documents} source{bot.documents === 1 ? "" : "s"})
         </button>
         <button type="button" className={`persona-step-pill${step2Done ? " done" : ""}`} onClick={() => onNavigateTab("Playground")}>
-          <CheckCircle2 size={13} /> 2. Test in Playground ({bot.messages})
+          <CheckCircle2 size={13} /> 2. Test 1 question ({bot.messages} msg{bot.messages === 1 ? "" : "s"})
         </button>
         <button type="button" className={`persona-step-pill${step3Done ? " done" : ""}`} onClick={() => onNavigateTab("Deploy")}>
-          <CheckCircle2 size={13} /> 3. Publish &amp; Share
+          <CheckCircle2 size={13} /> 3. Go live · Share link, embed, or QR
         </button>
       </div>
-      <button
-        type="button"
-        className="secondary"
-        onClick={() => onNavigateTab(!step1Done ? "Knowledge" : !step2Done ? "Playground" : "Deploy")}
-      >
-        {!step1Done ? "Add source" : !step2Done ? "Test your agent" : "Go live now"}
-      </button>
     </div>
   );
 }
@@ -314,7 +330,9 @@ export function PersonaFeaturesPanel({
               <button
                 type="button"
                 className="secondary"
-                onClick={() => setCards((old) => [...old, { title: "", price: "", badge: "", description: "", url: "" }])}
+                onClick={() =>
+                  setCards((old) => [...old, { title: "", price: "", badge: "", description: "", image_url: "", url: "" }])
+                }
               >
                 <Plus size={13} /> Add card
               </button>
@@ -339,7 +357,22 @@ export function PersonaFeaturesPanel({
                   onChange={(e) => setCards((old) => old.map((c, i) => (i === idx ? { ...c, badge: e.target.value } : c)))}
                 />
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
+              <input
+                placeholder="Product image URL (https://... optional)"
+                value={card.image_url || ""}
+                onChange={(e) => setCards((old) => old.map((c, i) => (i === idx ? { ...c, image_url: e.target.value } : c)))}
+              />
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                {card.image_url && (
+                  <img
+                    src={card.image_url}
+                    alt={card.title || "Product preview"}
+                    style={{ width: 32, height: 32, objectFit: "cover", borderRadius: 6, border: "1px solid #e3e7dc", flexShrink: 0 }}
+                    onError={(e) => {
+                      e.currentTarget.style.display = "none";
+                    }}
+                  />
+                )}
                 <input
                   placeholder="https://yourstore.com/product (optional)"
                   value={card.url || ""}

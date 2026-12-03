@@ -30,7 +30,9 @@ from .database import (
     now,
 )
 from .guardrails import moderate_input
-from .ingestion import eval_bot, fetch_url, parse_file
+from .ingestion import eval_bot, fetch_url, fetch_url_with_products, parse_file
+
+_DEFAULT_SANDBOX_FETCH_URL = fetch_url
 from .plan_catalog import get_plan_limits
 from .providers import embedding_model, embeddings, retrieve_bot_context
 from .rag import chunk_text
@@ -152,15 +154,46 @@ ROLE_PRESETS = {
     },
 }
 
-_TOPIC_QUESTION_RULES = [
-    (re.compile(r'\b(price|pricing|cost|plan|fee|rate|rupee|usd|\$)\b', re.I), 'What are your pricing and plan options?'),
-    (re.compile(r'\b(ship|delivery|dispatch|track|courier)\b', re.I), 'How do shipping and delivery work?'),
-    (re.compile(r'\b(return|refund|exchange|cancel|warranty)\b', re.I), 'What is your refund or return policy?'),
-    (re.compile(r'\b(hour|timing|open|schedule|appointment|book|reserve)\b', re.I), 'What are your timings and how do I book?'),
-    (re.compile(r'\b(contact|email|phone|whatsapp|address|location)\b', re.I), 'How can I contact or visit you?'),
-    (re.compile(r'\b(experience|skill|project|education|resume|portfolio)\b', re.I), 'What experience and key projects are highlighted?'),
-    (re.compile(r'\b(api|install|setup|integrate|quickstart|auth)\b', re.I), 'How do I set up and get started?'),
-]
+_ROLE_TOPIC_RULES: dict[str, list[tuple[re.Pattern[str], str]]] = {
+    'shop': [
+        (re.compile(r'\b(opening hours|business hours|timings|open daily|closed on)\b', re.I), 'What are your opening hours and location?'),
+        (re.compile(r'\b(book(?:ing)?|appointment|reserve|slot)\b', re.I), 'How can I book an appointment or slot?'),
+        (re.compile(r'\b(price|pricing|menu|package|rate card|fee|cost)\b', re.I), 'What services and pricing do you offer?'),
+        (re.compile(r'\b(whatsapp|phone|contact|address|parking)\b', re.I), 'How can I contact or visit you?'),
+    ],
+    'ecommerce': [
+        (re.compile(r'\b(product|collection|kit|bundle|bestseller|catalog)\b', re.I), 'Which products or bundles do you recommend?'),
+        (re.compile(r'\b(ship|delivery|dispatch|track|courier|free shipping)\b', re.I), 'How do shipping and delivery timelines work?'),
+        (re.compile(r'\b(return|refund|exchange|warranty|money[- ]back)\b', re.I), 'What is your refund or return policy?'),
+        (re.compile(r'\b(size|sizing|fit|variant|skin|ingredient)\b', re.I), 'How do I choose the right item or variant?'),
+    ],
+    'product': [
+        (re.compile(r'\b(api|install|setup|integrate|quickstart|snippet|sdk)\b', re.I), 'How do I set up and get started?'),
+        (re.compile(r'\b(price|pricing|plan|tier|quota|limit)\b', re.I), 'What plans and limits are included?'),
+        (re.compile(r'\b(troubleshoot|error|debug|webhook|allowed origins)\b', re.I), 'How do I troubleshoot or integrate this product?'),
+    ],
+    'company': [
+        (re.compile(r'\b(service|capability|consulting|solution|agency|sprint)\b', re.I), 'What services does your company offer?'),
+        (re.compile(r'\b(price|pricing|engagement|retainer|budget|proposal)\b', re.I), 'How do your engagement models and pricing work?'),
+        (re.compile(r'\b(discovery call|request a quote|book a call|contact|hire)\b', re.I), 'How can I request a quote or book a call?'),
+    ],
+    'individual': [
+        (re.compile(r'\b(experience|worked|engineer|career|resume|background)\b', re.I), 'What is your background and work experience?'),
+        (re.compile(r'\b(project|portfolio|case study|github|open source|built)\b', re.I), 'What key projects have you built?'),
+        (re.compile(r'\b(consulting|freelance|available|hire|email|linkedin|contact)\b', re.I), 'How can someone reach or work with you?'),
+    ],
+    'educator': [
+        (re.compile(r'\b(module|syllabus|chapter|lesson|curriculum|concept)\b', re.I), 'Explain the core topics step by step'),
+        (re.compile(r'\b(quiz|practice|assessment|exam|test)\b', re.I), 'Quiz me with 3 practice questions'),
+        (re.compile(r'\b(roadmap|study plan|schedule|office hours|cohort)\b', re.I), 'Create a study roadmap and share office hours'),
+    ],
+}
+
+_LONG_GLUED_TOKEN_RE = re.compile(r'\b[A-Za-z]{22,}\b')
+_NOISY_PROMPT_RE = re.compile(
+    r'\b(cookie|gdpr|privacy policy|terms of service|all rights reserved|subscribe|newsletter|sign in|log in|click here)\b',
+    re.I,
+)
 
 
 class SandboxCreateInput(BaseModel):
@@ -255,45 +288,65 @@ def derive_agent_name(explicit_name: str | None, role: str, url: str | None = No
     return ROLE_PRESETS[role]['default_name']
 
 
-def extract_starter_questions(content: str, role: str) -> list[str]:
-    """Generate up to 3 relevant starter questions from source headings, lines, and role defaults."""
-    questions: list[str] = []
+def _is_readable_question(text: str) -> bool:
+    if len(text) < 14 or len(text) > 88:
+        return False
+    if 'http' in text.lower() or any(ch in text for ch in ('{', '}', '|', '©')):
+        return False
+    if _LONG_GLUED_TOKEN_RE.search(text) or _NOISY_PROMPT_RE.search(text):
+        return False
+    words_list = re.findall(r"[A-Za-z0-9']+", text)
+    return 3 <= len(words_list) <= 15
 
-    def add_question(candidate: str) -> None:
+
+def extract_starter_questions(content: str, role: str) -> list[str]:
+    """Generate up to 3 readable, role-aware starter questions from scraped headings and content."""
+    questions: list[str] = []
+    safe_role = role if role in ROLE_PRESETS else 'company'
+
+    def add_question(candidate: str, *, strict: bool = True) -> None:
         text = re.sub(r'\s+', ' ', candidate).strip(' -•*#:\t')
-        if not text or len(text) < 10:
+        if not text:
             return
-        if not text.endswith('?'):
+        if strict and not text.endswith('?'):
             text = text[:82].rstrip('.,;:') + '?'
+        if strict and not _is_readable_question(text):
+            return
         if len(text) > 90:
             text = text[:87].rstrip() + '...'
         if text.lower() not in {q.lower() for q in questions}:
             questions.append(text)
 
-    for line in content.splitlines():
-        stripped = line.strip()
+    for raw_line in content.splitlines():
+        stripped = re.sub(r'\s+', ' ', raw_line).strip()
         if not stripped:
             continue
-        if stripped.endswith('?') and 12 <= len(stripped) <= 90:
+        if stripped.endswith('?') and not stripped.startswith('#'):
             add_question(stripped)
-        elif stripped.startswith('#') or (stripped.endswith(':') and 4 <= len(stripped) <= 45):
-            heading = stripped.lstrip('#').rstrip(':').strip()
-            if 3 <= len(heading) <= 42 and not heading.lower().startswith(('http', 'page ')):
+        elif stripped.startswith('#'):
+            heading = re.sub(r'^\d+[\.)/-]?\s*', '', stripped.lstrip('#').rstrip(':').strip())
+            heading_words = heading.split()
+            if (
+                2 <= len(heading_words) <= 5
+                and 5 <= len(heading) <= 36
+                and not heading.lower().startswith(('http', 'page ', 'menu', 'home', 'skip'))
+                and not _LONG_GLUED_TOKEN_RE.search(heading)
+            ):
                 add_question(f'Tell me about {heading}')
         if len(questions) >= 2:
             break
 
-    sample_window = content[:8000]
-    for pattern, prompt in _TOPIC_QUESTION_RULES:
+    sample_window = content[:10000]
+    for pattern, prompt in _ROLE_TOPIC_RULES.get(safe_role, []):
         if len(questions) >= 3:
             break
         if pattern.search(sample_window):
-            add_question(prompt)
+            add_question(prompt, strict=False)
 
-    for fallback in ROLE_PRESETS[role]['fallback_questions']:
+    for fallback in ROLE_PRESETS[safe_role]['fallback_questions']:
         if len(questions) >= 3:
             break
-        add_question(fallback)
+        add_question(fallback, strict=False)
 
     return questions[:3]
 
@@ -335,6 +388,7 @@ async def _create_sandbox_from_content(
     source_type: str,
     source_uri: str,
     content: str,
+    showcase_cards: list[dict] | None = None,
 ) -> dict:
     cleaned = re.sub(r'\n{3,}', '\n\n', (content or '').strip())
     if len(cleaned) < 40:
@@ -368,6 +422,7 @@ async def _create_sandbox_from_content(
         'persona': {
             'persona_id': role,
             'starter_prompts': starter_questions,
+            **({'showcase_cards': showcase_cards[:4]} if showcase_cards else {}),
         },
     }
 
@@ -455,9 +510,16 @@ async def create_sandbox(body: SandboxCreateInput, request: Request, response: R
     if not url and not text:
         raise HTTPException(422, 'Enter a website URL or paste some business/document text.')
 
+    extracted_products: list[dict] = []
     if url:
         try:
-            content = await fetch_url(url)
+            if fetch_url is not _DEFAULT_SANDBOX_FETCH_URL:
+                content = await fetch_url(url)
+            else:
+                content, extracted_products = await fetch_url_with_products(
+                    url,
+                    include_products=(body.role == 'ecommerce'),
+                )
         except ValueError as error:
             raise HTTPException(422, str(error))
         except Exception:
@@ -480,6 +542,7 @@ async def create_sandbox(body: SandboxCreateInput, request: Request, response: R
         source_type=source_type,
         source_uri=source_uri,
         content=content,
+        showcase_cards=extracted_products,
     )
 
 
