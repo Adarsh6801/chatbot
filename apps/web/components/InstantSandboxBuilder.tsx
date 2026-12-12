@@ -7,6 +7,7 @@ import {
   ArrowRight,
   Building2,
   CheckCircle2,
+  ChevronRight,
   FileText,
   Globe,
   GraduationCap,
@@ -710,36 +711,39 @@ export default function InstantSandboxBuilder() {
           </p>
         </div>
 
+        <nav className="sandbox-stepper" aria-label="Builder steps">
+          <div className="sandbox-stepper-pill">
+            <button
+              type="button"
+              className={`sandbox-step-chip${wizardStep === 1 && !busy ? " active" : wizardStep > 1 || busy ? " done" : ""}`}
+              onClick={() => !busy && goToStep(1)}
+              disabled={busy}
+            >
+              <span>01</span> Role
+            </button>
+            <ChevronRight size={15} className="sandbox-step-chevron" aria-hidden="true" />
+            <button
+              type="button"
+              className={`sandbox-step-chip${wizardStep === 2 && !busy ? " active" : wizardStep === 3 || busy ? " done" : ""}`}
+              onClick={() => !busy && goToStep(2)}
+              disabled={busy}
+            >
+              <span>02</span> Knowledge
+            </button>
+            <ChevronRight size={15} className="sandbox-step-chevron" aria-hidden="true" />
+            <button
+              type="button"
+              className={`sandbox-step-chip${wizardStep === 3 || busy ? " active" : ""}`}
+              onClick={() => sandbox && !busy && goToStep(3)}
+              disabled={!sandbox || busy}
+            >
+              <span>03</span> Live Agent
+            </button>
+          </div>
+        </nav>
+
         <div className="sandbox-workspace">
           <div className="sandbox-builder-card">
-            <nav className="sandbox-stepper" aria-label="Builder steps">
-              <button
-                type="button"
-                className={`sandbox-step-chip${wizardStep === 1 && !busy ? " active" : wizardStep > 1 || busy ? " done" : ""}`}
-                onClick={() => !busy && goToStep(1)}
-                disabled={busy}
-              >
-                <span>01</span> Role
-              </button>
-              <i className="sandbox-step-sep" aria-hidden="true" />
-              <button
-                type="button"
-                className={`sandbox-step-chip${wizardStep === 2 && !busy ? " active" : wizardStep === 3 || busy ? " done" : ""}`}
-                onClick={() => !busy && goToStep(2)}
-                disabled={busy}
-              >
-                <span>02</span> Knowledge
-              </button>
-              <i className="sandbox-step-sep" aria-hidden="true" />
-              <button
-                type="button"
-                className={`sandbox-step-chip${wizardStep === 3 || busy ? " active" : ""}`}
-                onClick={() => sandbox && !busy && goToStep(3)}
-                disabled={!sandbox || busy}
-              >
-                <span>03</span> Live Agent
-              </button>
-            </nav>
 
             {busy ? (
               <div className="sandbox-slide sandbox-slide-next" key="slide-building">

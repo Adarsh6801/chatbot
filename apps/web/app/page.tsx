@@ -21,6 +21,7 @@ import "./landing.css";
 import "./marketing-nav.css";
 import "./antigravity.css";
 import "./features/features.css";
+import "./stitch-landing.css";
 
 export const metadata = {
   title: "Sloty — Build an AI agent for your business, store, or work in 60 seconds",
@@ -82,27 +83,29 @@ const useCases = [
 export default function LandingPage() {
   return (
     <AntigravityLayer>
-      <main className="marketing">
+      <main className="marketing stitch-landing">
         <header className="marketing-nav">
-          <Link href="/" className="marketing-logo">
-            <SiteLogo
-              className="marketing-logo-img"
-              fallback={
-                <span className="marketing-logo-mark">
-                  <Flame size={19} />
-                </span>
-              }
-              alt=""
-            />
-            <SiteName period />
-          </Link>
-          <nav className="marketing-links" aria-label="Main navigation">
-            <Link href="/features">Features</Link>
-            <Link href="/plans">Plans</Link>
-            <Link href="/about">About</Link>
-            <Link href="/docs">Docs</Link>
-          </nav>
-          <MarketingActions />
+          <div className="marketing-nav-inner">
+            <Link href="/" className="marketing-logo">
+              <SiteLogo
+                className="marketing-logo-img"
+                fallback={
+                  <span className="marketing-logo-mark">
+                    <Flame size={19} />
+                  </span>
+                }
+                alt=""
+              />
+              <SiteName period />
+            </Link>
+            <nav className="marketing-links" aria-label="Main navigation">
+              <Link href="/features">Features</Link>
+              <Link href="/plans">Plans</Link>
+              <Link href="/about">About</Link>
+              <Link href="/docs">Docs</Link>
+            </nav>
+            <MarketingActions />
+          </div>
         </header>
 
         <LandingHero />
@@ -239,7 +242,7 @@ export default function LandingPage() {
           </div>
         </section>
 
-        <section className="marketing-section">
+        <section className="marketing-section" id="use-cases">
           <div className="marketing-inner">
             <div className="marketing-section-heading">
               <span className="marketing-kicker">WHO IT IS FOR</span>
@@ -261,7 +264,7 @@ export default function LandingPage() {
           </div>
         </section>
 
-        <section className="marketing-section alt">
+        <section className="marketing-section alt" id="how-it-works">
           <div className="marketing-inner">
             <div className="marketing-section-heading">
               <span className="marketing-kicker">A SIMPLE PATH TO LAUNCH</span>
@@ -292,7 +295,7 @@ export default function LandingPage() {
                 <span>03 / GO LIVE</span>
                 <h3>Share, embed, or print QR</h3>
                 <p>
-                  Share your `/chat/[slug]` link, download a counter QR poster, embed the website
+                  Share your <code>/chat/[slug]</code> link, download a counter QR poster, embed the website
                   widget, and get smarter from real conversations.
                 </p>
               </article>

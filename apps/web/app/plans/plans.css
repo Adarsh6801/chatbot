@@ -1,0 +1,305 @@
+/* Stitch Design Parity for /plans */
+.stitch-plans .marketing-links a.active-link {
+  color: var(--st-primary);
+  border-bottom: 2px solid var(--st-secondary);
+  padding-bottom: 3px;
+}
+
+.stitch-plans .plans-hero-band {
+  max-width: 896px;
+  margin: 0 auto;
+  padding: 58px 24px 44px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.stitch-plans .plans-hero-band h1 {
+  max-width: 780px;
+  margin: 18px 0 14px;
+  font-family: "Jost", Manrope, Arial, sans-serif;
+  font-size: clamp(32px, 4.3vw, 48px);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+
+.stitch-plans .plans-hero-band h1 em {
+  color: var(--st-secondary);
+  font-style: normal;
+}
+
+.stitch-plans .plans-hero-band > p {
+  max-width: 620px;
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--st-ink-muted);
+}
+
+.stitch-plans .plans-proof-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 22px;
+  margin-top: 22px;
+  font-size: 13px;
+  color: var(--st-ink-muted);
+}
+
+.stitch-plans .plans-proof-row span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stitch-plans .plans-proof-row svg {
+  color: var(--st-secondary);
+}
+
+/* Main Plans Grid Band */
+.stitch-plans .plans-band {
+  padding: 52px 24px;
+  background: var(--st-surface-low);
+  border-top: 1px solid rgba(194, 200, 194, 0.5);
+  border-bottom: 1px solid rgba(194, 200, 194, 0.5);
+}
+
+.stitch-plans .plans-band-inner {
+  max-width: 1152px;
+  margin: 0 auto;
+}
+
+.plans-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 20px;
+  align-items: stretch;
+}
+
+.plan-card {
+  background: #ffffff;
+  border: 1px solid rgba(194, 200, 194, 0.65);
+  border-radius: 22px;
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 22px;
+  box-shadow: 0 2px 10px rgba(7, 33, 20, 0.04);
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+
+.plan-card:hover {
+  border-color: rgba(58, 105, 44, 0.4);
+  box-shadow: 0 14px 32px rgba(7, 33, 20, 0.07);
+}
+
+.plan-card.is-popular {
+  border: 2px solid #072114;
+  background: linear-gradient(180deg, #f7ffed 0%, #ffffff 36%);
+  box-shadow: 0 18px 40px rgba(7, 33, 20, 0.09);
+}
+
+.plan-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.plan-card-kicker {
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #3a692c;
+}
+
+.plan-card-badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #cbffb5;
+  color: #1d3628;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.plan-card-title {
+  font-family: "Jost", Manrope, Arial, sans-serif;
+  font-size: 26px;
+  font-weight: 600;
+  color: #181d19;
+  margin: 12px 0 4px;
+}
+
+.plan-card-price {
+  display: block;
+  font-family: "Jost", Manrope, Arial, sans-serif;
+  font-size: 22px;
+  font-weight: 600;
+  color: #072114;
+  padding-bottom: 16px;
+  border-bottom: 1px solid rgba(194, 200, 194, 0.45);
+}
+
+.plan-card-list {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.plan-card-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: #2f3730;
+}
+
+.plan-card-list svg {
+  color: #3a692c;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.plan-card-btn {
+  width: 100%;
+  min-height: 44px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  background: #ffffff;
+  color: #181d19;
+  border: 1px solid #c2c8c2;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+
+.plan-card-btn:hover {
+  background: #f1f5ee;
+  border-color: #9da69e;
+}
+
+.plan-card.is-popular .plan-card-btn {
+  background: #072114;
+  border-color: #072114;
+  color: #ffffff;
+}
+
+.plan-card.is-popular .plan-card-btn:hover {
+  background: #1d3628;
+}
+
+.plans-loading-card {
+  height: 320px;
+  border-radius: 22px;
+  background: linear-gradient(90deg, #ffffff 25%, #f7faf4 50%, #ffffff 75%);
+  background-size: 200% 100%;
+  border: 1px solid rgba(194, 200, 194, 0.5);
+  animation: plansShimmer 1.3s linear infinite;
+}
+
+@keyframes plansShimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+.plans-state-box {
+  padding: 28px;
+  border-radius: 18px;
+  background: #ffffff;
+  border: 1px solid rgba(194, 200, 194, 0.6);
+  text-align: center;
+  color: #424843;
+  font-size: 14px;
+}
+
+.plans-state-box.is-error {
+  border-color: #f2c7c2;
+  background: #fff8f7;
+  color: #93000a;
+}
+
+/* Included Section */
+.stitch-plans .plans-included-band {
+  padding: 56px 24px 8px;
+  background: var(--st-surface);
+}
+
+.stitch-plans .plans-included-head {
+  max-width: 660px;
+  margin: 0 auto 28px;
+  text-align: center;
+  display: grid;
+  gap: 8px;
+}
+
+.stitch-plans .plans-included-head h2 {
+  font-family: "Jost", Manrope, Arial, sans-serif;
+  font-size: 28px;
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+  color: var(--st-ink);
+}
+
+.stitch-plans .plans-included-head p {
+  font-size: 14px;
+  color: var(--st-ink-muted);
+}
+
+.stitch-plans .plans-included-grid {
+  max-width: 1152px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.stitch-plans .plans-included-card {
+  padding: 24px;
+  border-radius: 20px;
+  background: #ffffff;
+  border: 1px solid var(--st-outline-soft);
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+
+.stitch-plans .plans-included-card h3 {
+  font-size: 16px;
+  color: var(--st-ink);
+  margin-top: 4px;
+}
+
+.stitch-plans .plans-included-card p {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--st-ink-muted);
+}
+
+@media (max-width: 900px) {
+  .stitch-plans .plans-included-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .stitch-plans .plans-hero-band {
+    padding: 42px 16px 32px;
+  }
+  .stitch-plans .plans-band {
+    padding: 40px 16px;
+  }
+  .stitch-plans .plans-included-band {
+    padding: 44px 16px 4px;
+  }
+}

@@ -1,0 +1,290 @@
+/* Stitch Design Parity for /about */
+.stitch-about .marketing-links a.active-link {
+  color: var(--st-primary);
+  border-bottom: 2px solid var(--st-secondary);
+  padding-bottom: 3px;
+}
+
+.stitch-about .about-hero-band {
+  max-width: 896px;
+  margin: 0 auto;
+  padding: 58px 24px 48px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.stitch-about .about-hero-band h1 {
+  max-width: 780px;
+  margin: 18px 0 16px;
+  font-family: "Jost", Manrope, Arial, sans-serif;
+  font-size: clamp(32px, 4.3vw, 48px);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+
+.stitch-about .about-hero-band h1 em {
+  color: var(--st-secondary);
+  font-style: normal;
+}
+
+.stitch-about .about-hero-band > p {
+  max-width: 650px;
+  font-size: 16px;
+  line-height: 1.62;
+  color: var(--st-ink-muted);
+}
+
+.stitch-about .about-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 26px;
+}
+
+/* Values Grid Band */
+.stitch-about .about-principles-band {
+  padding: 56px 24px;
+  background: var(--st-surface-low);
+  border-top: 1px solid rgba(194, 200, 194, 0.5);
+  border-bottom: 1px solid rgba(194, 200, 194, 0.5);
+}
+
+.stitch-about .about-band-inner {
+  max-width: 1152px;
+  margin: 0 auto;
+}
+
+.stitch-about .about-section-head {
+  max-width: 660px;
+  margin: 0 auto 32px;
+  text-align: center;
+  display: grid;
+  gap: 10px;
+}
+
+.stitch-about .about-section-head h2 {
+  font-family: "Jost", Manrope, Arial, sans-serif;
+  font-size: 28px;
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+
+.stitch-about .about-section-head p {
+  font-size: 14px;
+  line-height: 1.58;
+  color: var(--st-ink-muted);
+}
+
+.stitch-about .about-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.stitch-about .about-card {
+  padding: 24px;
+  border-radius: 20px;
+  background: #ffffff;
+  border: 1px solid var(--st-outline-soft);
+  box-shadow: 0 2px 8px rgba(7, 33, 20, 0.03);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.stitch-about .about-card:hover {
+  border-color: rgba(58, 105, 44, 0.35);
+  box-shadow: 0 10px 26px rgba(7, 33, 20, 0.06);
+}
+
+.stitch-about .about-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stitch-about .about-card h3 {
+  font-size: 17px;
+  line-height: 1.35;
+  margin-top: 6px;
+  color: var(--st-ink);
+}
+
+.stitch-about .about-card p {
+  font-size: 13.5px;
+  line-height: 1.58;
+  color: var(--st-ink-muted);
+}
+
+.stitch-about .about-card-tag {
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--st-secondary);
+}
+
+/* Commitment / Trust Split Band */
+.stitch-about .about-trust-band {
+  padding: 56px 24px 8px;
+  background: var(--st-surface);
+}
+
+.stitch-about .about-trust-grid {
+  max-width: 1152px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 36px;
+  align-items: center;
+}
+
+.stitch-about .about-trust-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.stitch-about .about-trust-copy h2 {
+  font-family: "Jost", Manrope, Arial, sans-serif;
+  font-size: 28px;
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+
+.stitch-about .about-trust-copy > p {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--st-ink-muted);
+}
+
+.stitch-about .about-trust-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.stitch-about .about-trust-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--st-ink);
+}
+
+.stitch-about .about-trust-list svg {
+  color: var(--st-secondary);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.stitch-about .about-trust-panel {
+  border-radius: 20px;
+  background: #ffffff;
+  border: 1px solid var(--st-outline-soft);
+  padding: 24px;
+  box-shadow: 0 2px 10px rgba(7, 33, 20, 0.04);
+  display: grid;
+  gap: 14px;
+}
+
+.stitch-about .about-trust-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.stitch-about .about-trust-step {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--st-surface-low);
+  border: 1px solid rgba(194, 200, 194, 0.5);
+  display: grid;
+  gap: 4px;
+}
+
+.stitch-about .about-trust-step small {
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 10.5px;
+  color: var(--st-secondary);
+}
+
+.stitch-about .about-trust-step strong {
+  font-size: 13.5px;
+  color: var(--st-ink);
+}
+
+.stitch-about .about-trust-step span {
+  font-size: 12px;
+  color: var(--st-ink-muted);
+}
+
+.stitch-about .about-trust-example {
+  border-radius: 14px;
+  background: var(--st-tertiary-99);
+  border: 1px solid var(--st-tertiary-90);
+  padding: 16px;
+  display: grid;
+  gap: 10px;
+}
+
+.stitch-about .about-trust-example-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+
+.stitch-about .about-trust-example-head span {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #f3eeff;
+  color: var(--st-tertiary-40);
+}
+
+.stitch-about .about-trust-example p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--st-ink-muted);
+}
+
+@media (max-width: 900px) {
+  .stitch-about .about-grid-4,
+  .stitch-about .about-trust-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .stitch-about .about-hero-band {
+    padding: 42px 16px 34px;
+  }
+  .stitch-about .about-principles-band {
+    padding: 44px 16px;
+  }
+  .stitch-about .about-trust-band {
+    padding: 44px 16px 4px;
+  }
+  .stitch-about .about-trust-steps {
+    grid-template-columns: 1fr;
+  }
+}

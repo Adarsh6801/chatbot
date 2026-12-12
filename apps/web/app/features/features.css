@@ -41,7 +41,7 @@
 .purpose-point{display:flex;align-items:flex-start;gap:12px;padding:14px 16px;border-radius:12px;background:#f8f9f6;border:1px solid #e7ebe0}
 .purpose-point-icon{width:34px;height:34px;flex:none;border-radius:9px;background:#eaf2dc;color:#5b7733;display:grid;place-items:center}
 .purpose-point strong{display:block;font-size:13px;color:#242b22;margin-bottom:3px}
-.purpose-point span{display:block;font-size:12px;line-height:1.6;color:#6b7266}
+.purpose-point>div span{display:block;font-size:12px;line-height:1.6;color:#6b7266}
 
 .purpose-showcase{border:1px solid #e3e8da;border-radius:18px;background:linear-gradient(160deg,#fbfcf9,#f3f6ec);padding:22px;box-shadow:0 24px 60px #273b2c10;display:grid;gap:14px}
 .purpose-flow-bar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
@@ -83,4 +83,280 @@
   .features-detail-cards,.features-summary-grid,.purpose-flow-bar{grid-template-columns:1fr}
   .features-hero{padding-top:52px}
   .purpose-section{padding:52px 20px}
+}
+
+/* Stitch Design Parity for /features */
+@media (prefers-reduced-motion: no-preference) {
+  html:has(.stitch-features) {
+    scroll-behavior: smooth;
+  }
+}
+
+.stitch-features .marketing-links a.active-link {
+  color: var(--st-primary);
+  border-bottom: 2px solid var(--st-secondary);
+  padding-bottom: 3px;
+}
+
+.stitch-features .features-hero {
+  max-width: 896px;
+  margin: 0 auto;
+  padding: 52px 24px 36px;
+}
+
+.stitch-features .features-hero h1 {
+  max-width: 780px;
+  margin: 14px auto 16px;
+  font-family: "Jost", Manrope, Arial, sans-serif;
+  font-size: clamp(32px, 4.3vw, 48px);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+
+.stitch-features .features-hero h1 em {
+  color: var(--st-secondary);
+  font-style: normal;
+}
+
+.stitch-features .features-hero > p {
+  max-width: 640px;
+  font-size: 16px;
+  line-height: 1.58;
+  color: var(--st-ink-muted);
+}
+
+.stitch-features .marketing-hero-actions {
+  margin-top: 24px;
+}
+
+.stitch-features nav.features-jump-nav {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 24px;
+}
+
+.stitch-features nav.features-jump-nav a {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(194, 200, 194, 0.7);
+  background: #ffffff;
+  color: var(--st-ink-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+
+.stitch-features nav.features-jump-nav a:hover {
+  background: var(--st-surface-low);
+  color: var(--st-ink);
+  border-color: #9da69e;
+}
+
+.stitch-features nav.features-jump-nav a.is-active {
+  background: var(--st-primary);
+  border-color: var(--st-primary);
+  color: #ffffff;
+}
+
+.stitch-features .features-summary-strip {
+  max-width: 1152px;
+  padding: 8px 24px 52px;
+}
+
+.stitch-features .features-summary-grid {
+  gap: 16px;
+}
+
+.stitch-features .features-summary-item {
+  border-radius: 20px;
+  padding: 22px;
+  background: #ffffff;
+  border: 1px solid var(--st-outline-soft);
+  box-shadow: 0 2px 8px rgba(7, 33, 20, 0.03);
+}
+
+.stitch-features .features-summary-item .marketing-feature-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+
+.stitch-features .features-summary-item strong {
+  font-size: 15px;
+  color: var(--st-ink);
+  margin: 14px 0 6px;
+}
+
+.stitch-features .features-summary-item p {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--st-ink-muted);
+}
+
+.stitch-features .features-band {
+  padding: 56px 24px;
+  background: var(--st-surface);
+  scroll-margin-top: 64px;
+}
+
+.stitch-features .features-band.alt {
+  background: var(--st-surface-low);
+  border-top: 1px solid rgba(194, 200, 194, 0.5);
+  border-bottom: 1px solid rgba(194, 200, 194, 0.5);
+}
+
+.stitch-features .features-band-inner {
+  max-width: 1152px;
+}
+
+.stitch-features .features-band-grid {
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 36px;
+  align-items: start;
+}
+
+.stitch-features .features-band-copy {
+  position: static;
+}
+
+.stitch-features .features-band-grid.reverse .features-band-copy {
+  order: 2;
+}
+
+.stitch-features .features-band-grid.reverse .features-detail-cards {
+  order: 1;
+}
+
+.stitch-features .features-mono-kicker {
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+}
+
+.stitch-features .features-band-copy h2 {
+  font-family: "Jost", Manrope, Arial, sans-serif;
+  font-size: 28px;
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+  font-weight: 600;
+  color: var(--st-ink);
+  margin: 10px 0 12px;
+}
+
+.stitch-features .features-band-copy > p {
+  font-size: 14px;
+  line-height: 1.58;
+  color: var(--st-ink-muted);
+  margin-bottom: 18px;
+}
+
+.stitch-features .features-checklist {
+  gap: 10px;
+}
+
+.stitch-features .features-checklist li {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--st-ink);
+}
+
+.stitch-features .features-checklist li svg {
+  color: var(--st-secondary);
+}
+
+.stitch-features .features-detail-cards {
+  gap: 16px;
+  align-items: stretch;
+}
+
+.stitch-features .features-detail-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  height: 100%;
+  padding: 24px;
+  border-radius: 20px;
+  background: #ffffff;
+  border: 1px solid var(--st-outline-soft);
+  box-shadow: 0 2px 8px rgba(7, 33, 20, 0.03);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.stitch-features .features-detail-card:hover {
+  border-color: rgba(58, 105, 44, 0.35);
+  box-shadow: 0 10px 26px rgba(7, 33, 20, 0.06);
+}
+
+.stitch-features .features-detail-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stitch-features .features-detail-card h3 {
+  font-size: 15px;
+  line-height: 1.38;
+  margin: 6px 0 0;
+  color: var(--st-ink);
+}
+
+.stitch-features .features-detail-card p {
+  font-size: 13px;
+  line-height: 1.52;
+  color: var(--st-ink-muted);
+}
+
+.stitch-features .features-detail-tag {
+  margin-top: 0;
+  padding: 0;
+  background: transparent;
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--st-secondary);
+}
+
+/* Lavender Tertiary Accent for Alternating Feature Bands (#workflows, #branding) */
+.stitch-features .features-band.is-tertiary .features-mono-kicker,
+.stitch-features .features-band.is-tertiary .features-checklist li svg,
+.stitch-features .features-band.is-tertiary .features-detail-tag {
+  color: var(--st-tertiary-40);
+}
+
+.stitch-features .features-band.is-tertiary .marketing-feature-icon {
+  background: #f3eeff;
+  color: var(--st-tertiary-40);
+}
+
+.stitch-features .features-band.is-tertiary .features-detail-card:hover {
+  border-color: rgba(88, 73, 204, 0.35);
+}
+
+@media (max-width: 900px) {
+  .stitch-features .features-band-grid {
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+  .stitch-features .features-band-grid.reverse .features-band-copy,
+  .stitch-features .features-band-grid.reverse .features-detail-cards {
+    order: initial;
+  }
+}
+
+@media (max-width: 600px) {
+  .stitch-features .features-hero {
+    padding: 40px 16px 28px;
+  }
+  .stitch-features .features-band {
+    padding: 44px 16px;
+  }
 }

@@ -2,38 +2,40 @@ import Link from "next/link";
 import {
   Activity,
   ArrowRight,
-  BarChart3,
   BookOpen,
   Bot,
   Check,
-  Code2,
-  Crop,
   FileText,
   Flame,
-  GitBranch,
-  Globe,
   History,
   KeyRound,
+  MessageCircle,
   MessageSquareText,
   Palette,
   Play,
+  QrCode,
   ShieldAlert,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
+  TrendingUp,
   Upload,
+  Users,
   Webhook,
   Workflow,
 } from "lucide-react";
 import MarketingActions from "@/components/MarketingActions";
 import { SiteLogo, SiteName } from "@/components/SiteBranding";
+import FeaturesJumpNav from "./FeaturesJumpNav";
 import "../landing.css";
 import "../marketing-nav.css";
+import "../stitch-landing.css";
 import "./features.css";
 
 export const metadata = {
-  title: "Features — AgentForge",
+  title: "Features — Sloty",
   description:
-    "Explore how AgentForge turns your documents and workflows into branded, cited AI support agents you can test, measure, and embed anywhere.",
+    "See everything included in Sloty: ready-made AI assistants for shops, stores, SaaS, agencies, creators, and coaches — with QR posters, product cards, lead inbox, and trusted answers.",
 };
 
 type DetailCard = {
@@ -52,225 +54,231 @@ type FeatureSection = {
   cards: DetailCard[];
   alt?: boolean;
   reverse?: boolean;
+  tertiary?: boolean;
 };
 
 const sections: FeatureSection[] = [
   {
     id: "knowledge",
-    kicker: "01 · KNOWLEDGE & GROUNDING",
-    title: "Answers come from your approved content — never guesses",
+    kicker: "01 · KNOWLEDGE & TRUST",
+    alt: true,
+    title: "Answers trained strictly on your info — never guesses",
     intro:
-      "Connect the guides, policies, and documentation your team already trusts. Every question is matched against your indexed content, with citations people can click and verify.",
+      "Upload PDFs, Word files, menus, notes, or simply paste your website link. Your assistant finds the right facts automatically and shows visitors exactly where the answer came from.",
     highlights: [
-      "Upload readable PDF, DOCX, TXT, and Markdown files or import public web pages",
-      "Every reply displays numbered source citations and retrieval confidence",
-      "When evidence is missing, the agent honestly abstains instead of making things up",
-      "Built-in prompt-injection checks protect your instructions and flag suspicious prompts",
+      "Upload PDF, DOCX, TXT, and Markdown files or paste any public website link",
+      "Online store URLs automatically pull featured products, prices, and photos",
+      "Every reply shows clickable proof so visitors trust pricing, timings, and policies",
+      "When information is missing, it honestly says so and saves the question for you",
     ],
     cards: [
       {
         icon: <Upload size={18} />,
-        title: "Document & URL ingestion",
+        title: "Files, notes & store links",
         description:
-          "Drop files or paste website URLs directly in the Knowledge tab. Content is extracted, chunked, and indexed with live status tracking.",
+          "Drop brochures, price lists, or resume PDFs, or paste your website URL. Content is organized cleanly so your assistant answers accurately from day one.",
         tag: "PDF · DOCX · MD · TXT · URL",
       },
       {
         icon: <FileText size={18} />,
-        title: "Inline citations & evidence",
+        title: "Clickable source proof",
         description:
-          "Visitors can expand source excerpts on any response to inspect the exact document section that backed the answer.",
-        tag: "TRANSPARENT REPLIES",
+          "Visitors can expand the sources below any reply to see the exact file name and paragraph used to answer their question.",
+        tag: "VERIFIED ANSWERS",
       },
       {
         icon: <ShieldAlert size={18} />,
-        title: "Confidence threshold & abstention",
+        title: "Honest answers, zero guessing",
         description:
-          "Control how strict your agent should be. Raise the retrieval threshold so weak matches safely abstain and route to your Improve queue.",
-        tag: "NO HALLUCINATIONS",
+          "Adjust how strict your assistant should be. If your docs do not cover a question, it safely admits it instead of making up an answer.",
+        tag: "NO MADE-UP FACTS",
       },
       {
         icon: <ShieldCheck size={18} />,
-        title: "Prompt-injection protection",
+        title: "Built-in safety boundaries",
         description:
-          "Attempts to override system rules or leak internal prompts are detected automatically, safely refused, and logged for your review.",
-        tag: "GUARDRAILS INCLUDED",
+          "Blocks attempts by visitors to override your rules or extract private setup instructions, keeping every chat helpful and on-topic.",
+        tag: "SAFE BY DEFAULT",
       },
     ],
   },
   {
     id: "workflows",
-    kicker: "02 · VISUAL WORKFLOW STUDIO",
-    title: "Guide conversations step by step with visual flows",
+    kicker: "02 · FLOWS, LEADS & AUTOMATION",
+    title: "Collect bookings, recommend products & capture leads automatically",
     intro:
-      "Go beyond basic Q&A when a visitor needs structured help. Build visual flows that ask follow-up questions, branch on conditions, call your APIs, and combine knowledge search.",
+      "Start with 6 role blueprints and 7 outcome-ready templates — bookings, product advisor, order tracking, lead capture, or study quizzes — without writing a single line of code.",
     highlights: [
-      "Connect Start, Message, Ask Question, Condition, Knowledge Search, API Call, and End blocks",
-      "Collect visitor details such as order IDs, emails, or topic choices before answering",
-      "Call external HTTPS endpoints with encrypted credentials stored safely on the server",
-      "Inspect step-by-step execution traces and API request/response logs",
+      "6 role blueprints: Shop, E-commerce, Product/SaaS, Agency, Personal Bio, and Educator",
+      "Ready-made flows collect names, phone numbers, emails, or budgets step by step",
+      "Save every qualified inquiry in your Lead Inbox with the page the visitor came from",
+      "Connect external order status lookups, CRM webhooks, or OpenAPI specs in seconds",
     ],
-    alt: true,
+    alt: false,
     reverse: true,
+    tertiary: true,
     cards: [
       {
         icon: <Workflow size={18} />,
-        title: "Drag-and-drop canvas",
+        title: "Visual conversation builder",
         description:
-          "Arrange nodes visually on the Workflow Studio canvas, connect paths between steps, and validate your flow before publishing.",
-        tag: "NO-CODE BUILDER",
+          "Design step-by-step paths using Messages, Questions, Intent detection, Conditions, Knowledge Search, and API calls — or pick a ready-made template.",
+        tag: "7 OUTCOME TEMPLATES",
       },
       {
-        icon: <GitBranch size={18} />,
-        title: "Smart routing & conditions",
+        icon: <Users size={18} />,
+        title: "Built-in Lead Inbox",
         description:
-          "Branch conversations based on what a visitor asks or enters — send billing questions one way and technical setup another.",
-        tag: "CONDITIONAL LOGIC",
+          "Every visitor inquiry (name, email, need, active page, and plan) is saved cleanly in your dashboard so your team never misses a hot lead.",
+        tag: "AUTOMATIC LEAD CAPTURE",
       },
       {
         icon: <Webhook size={18} />,
-        title: "Live API calls with secrets",
+        title: "Order tracking & CRM webhooks",
         description:
-          "Fetch live status or submit tickets to your own public APIs. API secrets stay encrypted and never leave the backend.",
-        tag: "EXTERNAL ACTIONS",
+          "Look up live order status or notify Slack/CRM systems automatically when a lead submits details. Import APIs directly from OpenAPI specs.",
+        tag: "LIVE LOOKUPS",
       },
       {
         icon: <Activity size={18} />,
-        title: "Execution & API logs",
+        title: "Activity & connection logs",
         description:
-          "See every workflow run, latency timing, HTTP status, and error detail in the Logs tab so debugging takes seconds.",
-        tag: "FULL TRACEABILITY",
+          "Track every workflow step, timing, and external API response clearly inside Logs so troubleshooting takes seconds.",
+        tag: "CLEAR VISIBILITY",
       },
     ],
   },
   {
     id: "testing",
-    kicker: "03 · PLAYGROUND, IMPROVE & ANALYTICS",
-    title: "Test safely, spot gaps, and make answers better every week",
+    kicker: "03 · PLAYGROUND & INSIGHTS",
+    alt: true,
+    title: "Test safely, measure time saved & improve from real chats",
     intro:
-      "Try every change in a private Playground first. Once your agent is live, real visitor conversations show you what people ask and where your docs need another detail.",
+      "Try every change privately before customers see it. Once live, see what visitors ask, how many hours you saved, and teach new answers with one click.",
     highlights: [
-      "Chat with your draft agent in the Playground with live citations and confidence scores",
-      "Turn unanswered questions in the Improve queue into verified knowledge in one click",
-      "Read full visitor conversation transcripts and trace details from your inbox",
-      "Monitor message volume, abstention rate, and retrieval faithfulness/relevancy checks",
+      "Try a 15-second live agent on the homepage before even creating an account",
+      "Follow a simple 3-step Go Live checklist from knowledge to Playground to sharing",
+      "Turn unanswered questions in Improve into permanent verified answers in one click",
+      "View Weekly ROI Digest showing conversations handled and staff hours saved",
     ],
     cards: [
       {
         icon: <Play size={18} />,
-        title: "Private Playground",
+        title: "Private Playground tester",
         description:
-          "Ask real customer questions against your draft workflow and logo before anyone outside your team sees changes.",
-        tag: "DRAFT SANDBOX",
+          "Ask tricky questions against your draft knowledge, flows, and branding in a safe sandbox before publishing changes to live visitors.",
+        tag: "TEST BEFORE PUBLISHING",
       },
       {
         icon: <Sparkles size={18} />,
-        title: "One-click Improve fixes",
+        title: "1-click Improve fixes",
         description:
-          "Whenever the agent cannot answer confidently, it flags the question. Write a verified reply and it becomes searchable knowledge.",
-        tag: "CONTINUOUS LEARNING",
+          "Whenever your assistant cannot find an answer, it flags the question for you. Type the reply once and it learns it immediately.",
+        tag: "GETS SMARTER DAILY",
+      },
+      {
+        icon: <TrendingUp size={18} />,
+        title: "Weekly ROI & hours saved",
+        description:
+          "Track total chats, captured leads, response reliability checks, and estimated team hours saved every week at a glance.",
+        tag: "PROVE REAL VALUE",
       },
       {
         icon: <MessageSquareText size={18} />,
-        title: "Visitor conversation inbox",
+        title: "Full conversation inbox",
         description:
-          "Browse conversations grouped by visitor or signed-in user ID, complete with message timestamps and source traces.",
-        tag: "CONVERSATION HISTORY",
-      },
-      {
-        icon: <BarChart3 size={18} />,
-        title: "Analytics & quality evals",
-        description:
-          "Track daily message trends, abstention rates, and retrieval quality scores to measure how reliably your agent performs.",
-        tag: "MEASURABLE QUALITY",
+          "Read complete visitor conversations grouped by customer or browser session, including timestamps and cited sources.",
+        tag: "VISITOR HISTORY",
       },
     ],
   },
   {
     id: "branding",
-    kicker: "04 · BRANDING, TEMPLATES & DEPLOYMENT",
-    title: "Make every chat feel native to your brand — anywhere you share it",
+    kicker: "04 · QR POSTERS, CARDS & BRANDING",
+    title: "Look native to your brand — on your website, store counter, or bio",
     intro:
-      "Customize your agent's colors, welcome message, cropped logo, and hosted layout, then publish both a shareable chat page and an embeddable website widget.",
+      "Share a clean link, print a counter QR poster, show shoppable product cards with images, hand off to WhatsApp/Phone, or embed a proactive chat bubble on your site.",
     highlights: [
-      "Upload your agent logo to S3 with an interactive square cropper, zoom, and margin trim",
-      "Pick from curated chat templates and fine-tune colors, copy, and visible UI elements",
-      "Publish a clean shareable link (/chat/your-agent) for customers, teams, or QR codes",
-      "Embed the lightweight chat bubble widget on any site with one script tag",
+      "Generate printable QR posters for shop counters, menus, clinic desks, or resumes",
+      "Add 1-tap WhatsApp and Call buttons right in the chat header for instant human handover",
+      "Showcase featured product cards with photos, prices, and Ask AI / View buttons",
+      "Show an interactive Ask My Resume portfolio card on hosted /chat/[slug] bio links",
     ],
-    alt: true,
+    alt: false,
     reverse: true,
+    tertiary: true,
     cards: [
       {
-        icon: <Crop size={18} />,
-        title: "Cropped S3 agent logos",
+        icon: <QrCode size={18} />,
+        title: "Printable QR posters & bio links",
         description:
-          "Frame, zoom, and trim your logo right in Agent Settings before uploading to S3 so it looks crisp in Playground, widgets, and shareable links.",
-        tag: "PERFECT 1:1 CROP",
+          "Every assistant gets a hosted /chat/[slug] link and a downloadable counter QR poster — perfect even if you have no website.",
+        tag: "SCAN TO CHAT",
+      },
+      {
+        icon: <ShoppingBag size={18} />,
+        title: "Product cards & proactive nudge",
+        description:
+          "Display up to 4 product/offer cards with thumbnails and prices inside chat, plus a friendly pop-up greeting bubble after 3.5 seconds.",
+        tag: "BUILT FOR STORES",
+      },
+      {
+        icon: <MessageCircle size={18} />,
+        title: "WhatsApp, Call & Resume cards",
+        description:
+          "Give local shoppers 1-tap WhatsApp or Call handover buttons, or pin an interactive Ask My Resume skills card for recruiters and clients.",
+        tag: "HUMAN HANDOVER & BIO",
       },
       {
         icon: <Palette size={18} />,
-        title: "Templates & theme studio",
+        title: "11 styles, logo cropper & embed",
         description:
-          "Choose layouts like Classic, Minimal, Studio, Support Desk, or Night Shift and customize accent colors, headers, and quick replies.",
-        tag: "CUSTOMIZABLE UI",
-      },
-      {
-        icon: <Globe size={18} />,
-        title: "Instant shareable chat link",
-        description:
-          "Every published agent gets a dedicated hosted chat URL you can share in emails, help centers, or onboarding flows.",
-        tag: "HOSTED PAGE",
-      },
-      {
-        icon: <Code2 size={18} />,
-        title: "One-line website widget",
-        description:
-          "Paste a single script tag before </body>. Optionally pass data-user-id and data-user-name to link signed-in customer chats.",
-        tag: "EMBED ANYWHERE",
+          "Pick from 11 chat layouts, crop your 1:1 logo cleanly, customize colors and quick prompts, and embed anywhere with one script line.",
+        tag: "CUSTOMIZE & EMBED",
       },
     ],
   },
   {
     id: "control",
-    kicker: "05 · VERSIONING, API & WORKSPACE CONTROL",
-    title: "Built for teams who want control over releases and data",
+    kicker: "05 · VERSIONS & WORKSPACE CONTROL",
+    alt: true,
+    title: "Safe updates, multiple assistants & developer tools when you grow",
     intro:
-      "Keep drafts separate from what visitors see, connect your own apps through documented streaming endpoints, and manage usage and team plans transparently.",
+      "Experiment freely in drafts without touching what visitors see, manage separate assistants for different teams or clients, and connect your own apps when ready.",
     highlights: [
-      "Draft vs published snapshots keep experiments private until you publish a release",
-      "Save minor drafts, inspect version snapshots, and restore previous major versions",
-      "Generate scoped account API keys for programmatic agent management and automation",
-      "Workspace isolation ensures each owner's documents, logs, and keys stay separated",
+      "Separate Draft and Published snapshots keep works-in-progress hidden until ready",
+      "Restore any previous published release with one click if you ever need to roll back",
+      "Run dedicated agents for support, sales, storefronts, or courses in one dashboard",
+      "Connect custom apps via scoped API keys, streaming endpoints, and built-in docs",
     ],
     cards: [
       {
         icon: <History size={18} />,
-        title: "Version history & rollback",
+        title: "Safe drafts & version rollback",
         description:
-          "Save draft checkpoints as you iterate, publish major versions intentionally, and restore any prior release with one click.",
-        tag: "SAFE RELEASES",
-      },
-      {
-        icon: <KeyRound size={18} />,
-        title: "API keys & streaming REST API",
-        description:
-          "Manage agents, upload knowledge, and stream SSE chat responses directly from your own backend or CI workflows.",
-        tag: "DEVELOPER READY",
-      },
-      {
-        icon: <BookOpen size={18} />,
-        title: "Built-in guides & API docs",
-        description:
-          "Step-by-step documentation and interactive API reference live right inside the app so your team always has answers.",
-        tag: "CLEAR DOCS",
+          "Update prompts, designs, or workflows in private drafts, publish major versions intentionally, and roll back anytime with one click.",
+        tag: "WORRY-FREE UPDATES",
       },
       {
         icon: <Bot size={18} />,
-        title: "Multi-agent workspace",
+        title: "Multiple specialized agents",
         description:
-          "Run separate agents for support, sales, onboarding, or internal docs — each with its own knowledge, branding, and thresholds.",
-        tag: "ISOLATED WORKSPACES",
+          "Create separate assistants for your storefront, help center, client portal, or personal portfolio — each with its own sources and rules.",
+        tag: "ISOLATED AGENTS",
+      },
+      {
+        icon: <BookOpen size={18} />,
+        title: "Step-by-step guides & docs",
+        description:
+          "Clear setup guides, FAQs, and interactive API reference live right inside the app so anyone on your team can get unstuck fast.",
+        tag: "GUIDED HELP",
+      },
+      {
+        icon: <KeyRound size={18} />,
+        title: "API keys & team billing",
+        description:
+          "Create scoped API keys for automated workflows, pass visitor/page context from your app, and scale cleanly across plans or top-ups.",
+        tag: "SCALE READY",
       },
     ],
   },
@@ -278,57 +286,54 @@ const sections: FeatureSection[] = [
 
 export default function FeaturesPage() {
   return (
-    <main className="marketing">
+    <main className="marketing stitch-landing stitch-features">
       <header className="marketing-nav">
-        <Link href="/" className="marketing-logo">
-          <SiteLogo
-            className="marketing-logo-img"
-            fallback={
-              <span className="marketing-logo-mark">
-                <Flame size={19} />
-              </span>
-            }
-            alt=""
-          />
-          <SiteName period />
-        </Link>
-        <nav className="marketing-links" aria-label="Main navigation">
-          <Link href="/">Home</Link>
-          <Link href="/features" className="active-link">
-            Features
+        <div className="marketing-nav-inner">
+          <Link href="/" className="marketing-logo">
+            <SiteLogo
+              className="marketing-logo-img"
+              fallback={
+                <span className="marketing-logo-mark">
+                  <Flame size={19} />
+                </span>
+              }
+              alt=""
+            />
+            <SiteName period />
           </Link>
-          <Link href="/plans">Plans</Link>
-          <Link href="/about">About</Link>
-          <Link href="/docs">Docs</Link>
-        </nav>
-        <MarketingActions />
+          <nav className="marketing-links" aria-label="Main navigation">
+            <Link href="/">Home</Link>
+            <Link href="/features" className="active-link" aria-current="page">
+              Features
+            </Link>
+            <Link href="/plans">Plans</Link>
+            <Link href="/about">About</Link>
+            <Link href="/docs">Docs</Link>
+          </nav>
+          <MarketingActions />
+        </div>
       </header>
 
       <section className="features-hero">
-        <span className="marketing-kicker">EVERYTHING INCLUDED IN AGENTFORGE</span>
+        <span className="marketing-kicker">
+          EVERYTHING INCLUDED IN <SiteName />
+        </span>
         <h1>
           Simple to set up. <em>Built to trust.</em>
         </h1>
         <p>
-          Explore how every part of the workspace works together — from uploading your documents and
-          shaping conversation flows to customizing your chat widget and tracking real customer
-          questions.
+          Whether you run a local shop, online store, software product, agency, or personal portfolio —
+          see everything included to launch, customize, and improve your AI assistant in minutes.
         </p>
         <div className="marketing-hero-actions" style={{ justifyContent: "center" }}>
-          <Link className="marketing-btn primary" href="/agents">
-            Open your workspace <ArrowRight size={15} />
+          <Link className="marketing-btn primary" href="/#try-instant-builder">
+            Try live in 15s <ArrowRight size={15} />
           </Link>
-          <Link className="marketing-btn secondary" href="/plans">
-            View plans
+          <Link className="marketing-btn secondary" href="/agents">
+            Open workspace
           </Link>
         </div>
-        <nav className="features-jump-nav" aria-label="Feature categories">
-          <a href="#knowledge">Knowledge &amp; Grounding</a>
-          <a href="#workflows">Visual Workflows</a>
-          <a href="#testing">Playground &amp; Analytics</a>
-          <a href="#branding">Branding &amp; Embeds</a>
-          <a href="#control">Versioning &amp; API</a>
-        </nav>
+        <FeaturesJumpNav />
       </section>
 
       <section className="features-summary-strip" aria-label="Quick overview">
@@ -337,29 +342,29 @@ export default function FeaturesPage() {
             <span className="marketing-feature-icon">
               <BookOpen size={17} />
             </span>
-            <strong>1. Add your knowledge</strong>
-            <p>Upload PDFs, DOCX, text, Markdown, or web pages in seconds.</p>
+            <strong>1. Pick a role &amp; add sources</strong>
+            <p>Upload PDFs, Word docs, or paste your link — stores auto-import product cards.</p>
           </article>
           <article className="features-summary-item">
             <span className="marketing-feature-icon">
               <Workflow size={17} />
             </span>
-            <strong>2. Design behavior</strong>
-            <p>Shape tone, abstention rules, and visual workflow paths.</p>
+            <strong>2. Automate bookings &amp; leads</strong>
+            <p>Use pre-built flows for shop slots, product advice, order lookups, or demo requests.</p>
           </article>
           <article className="features-summary-item">
             <span className="marketing-feature-icon">
               <Palette size={17} />
             </span>
-            <strong>3. Brand &amp; test</strong>
-            <p>Crop your logo, pick a chat template, and test in Playground.</p>
+            <strong>3. Match your brand &amp; test</strong>
+            <p>Crop your logo, choose from 11 chat themes, and test safely in Playground.</p>
           </article>
           <article className="features-summary-item">
             <span className="marketing-feature-icon">
-              <Globe size={17} />
+              <QrCode size={17} />
             </span>
-            <strong>4. Share &amp; improve</strong>
-            <p>Embed on your site or share a link, then turn flags into answers.</p>
+            <strong>4. Share, print QR &amp; improve</strong>
+            <p>Go live via site bubble, bio link, or counter QR poster — and track hours saved.</p>
           </article>
         </div>
       </section>
@@ -368,12 +373,12 @@ export default function FeaturesPage() {
         <section
           key={section.id}
           id={section.id}
-          className={`features-band${section.alt ? " alt" : ""}`}
+          className={`features-band${section.alt ? " alt" : ""}${section.tertiary ? " is-tertiary" : ""}`}
         >
           <div className="features-band-inner">
             <div className={`features-band-grid${section.reverse ? " reverse" : ""}`}>
               <div className="features-band-copy">
-                <span className="marketing-kicker">{section.kicker}</span>
+                <span className="marketing-kicker features-mono-kicker">{section.kicker}</span>
                 <h2>{section.title}</h2>
                 <p>{section.intro}</p>
                 <ul className="features-checklist">
@@ -388,9 +393,11 @@ export default function FeaturesPage() {
               <div className="features-detail-cards">
                 {section.cards.map((card) => (
                   <article className="features-detail-card" key={card.title}>
-                    <span className="marketing-feature-icon">{card.icon}</span>
-                    <h3>{card.title}</h3>
-                    <p>{card.description}</p>
+                    <div className="features-detail-card-body">
+                      <span className="marketing-feature-icon">{card.icon}</span>
+                      <h3>{card.title}</h3>
+                      <p>{card.description}</p>
+                    </div>
                     <span className="features-detail-tag">{card.tag}</span>
                   </article>
                 ))}

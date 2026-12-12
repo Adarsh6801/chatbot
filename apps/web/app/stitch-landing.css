@@ -1,0 +1,626 @@
+/* Stitch Landing Design System overlay for `/` — preserves Antigravity hero wave physics & all routes */
+.stitch-landing {
+  --st-primary: #072114;
+  --st-primary-hover: #1d3628;
+  --st-secondary: #3a692c;
+  --st-secondary-90: #bbf1a4;
+  --st-secondary-95: #cbffb5;
+  --st-secondary-99: #f7ffed;
+  --st-tertiary-40: #5849cc;
+  --st-tertiary-50: #7164e7;
+  --st-tertiary-90: #e4dfff;
+  --st-tertiary-99: #fffbff;
+  --st-surface: #f7faf4;
+  --st-surface-low: #f1f5ee;
+  --st-surface-card: #ffffff;
+  --st-ink: #181d19;
+  --st-ink-muted: #424843;
+  --st-outline: #727973;
+  --st-outline-soft: rgba(194, 200, 194, 0.58);
+  background: var(--st-surface);
+  color: var(--st-ink);
+  font-family: "Radio Canada Big", "DM Sans", Arial, sans-serif;
+}
+
+.stitch-landing h1,
+.stitch-landing h2,
+.stitch-landing .marketing-logo {
+  font-family: "Jost", "Manrope", Arial, sans-serif;
+}
+
+.stitch-landing h3,
+.stitch-landing strong {
+  font-family: "Radio Canada Big", "DM Sans", Arial, sans-serif;
+}
+
+/* Sticky Navigation */
+.stitch-landing .marketing-nav {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  height: 64px;
+  max-width: none;
+  padding: 0 24px;
+  background: rgba(247, 250, 244, 0.94);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(194, 200, 194, 0.5);
+  color: var(--st-ink);
+}
+
+.stitch-landing .marketing-nav-inner {
+  width: min(1152px, 100%);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.stitch-landing .marketing-logo {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--st-ink);
+}
+
+.stitch-landing .marketing-logo-mark {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--st-primary);
+  border-color: var(--st-primary);
+  color: var(--st-secondary-90);
+  box-shadow: none;
+}
+
+.stitch-landing .marketing-logo-period {
+  color: var(--st-secondary);
+}
+
+.stitch-landing .marketing-links {
+  color: var(--st-ink-muted);
+  font-size: 14px;
+  font-weight: 600;
+  gap: 24px;
+}
+
+.stitch-landing .marketing-links a:hover {
+  color: var(--st-ink);
+}
+
+.stitch-landing .marketing-btn {
+  border-radius: 12px;
+  min-height: 40px;
+  padding: 9px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, box-shadow 120ms ease-out, transform 120ms ease-out;
+}
+
+.stitch-landing .marketing-btn.primary {
+  background: var(--st-primary);
+  color: #ffffff;
+}
+
+.stitch-landing .marketing-btn.primary:hover {
+  background: var(--st-primary-hover);
+}
+
+.stitch-landing .marketing-btn.secondary {
+  background: #ffffff;
+  color: var(--st-ink);
+  border: 1px solid #c2c8c2;
+}
+
+.stitch-landing .marketing-btn.secondary:hover {
+  background: var(--st-surface-low);
+  border-color: #9da69e;
+}
+
+/* Hero Section (100svh first-screen framing; preserves AntigravityCanvas + WaveWords interactive spring ripple) */
+.stitch-landing .marketing-hero {
+  min-height: calc(100svh - 64px);
+  padding: 52px 24px 36px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  background: var(--st-surface);
+  color: var(--st-ink);
+}
+
+.stitch-landing .hero-grid-lines {
+  background-image:
+    linear-gradient(to right, rgba(58, 105, 44, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(58, 105, 44, 0.04) 1px, transparent 1px);
+}
+
+.stitch-landing .hero-vignette {
+  background: radial-gradient(ellipse at center, rgba(247, 250, 244, 0) 15%, rgba(247, 250, 244, 0.25) 75%, rgba(247, 250, 244, 0.72) 100%);
+}
+
+.stitch-landing .hero-stage {
+  width: min(100%, 960px);
+  margin: auto 0;
+  padding: 20px 0 12px;
+}
+
+.stitch-landing .hero-status-pill {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 999px;
+  padding: 6px 14px;
+  background: #ffffff;
+  border: 1px solid var(--st-outline-soft);
+  box-shadow: 0 2px 8px rgba(7, 33, 20, 0.04);
+  font-family: "Radio Canada Big", sans-serif;
+  font-size: 13px;
+  color: var(--st-ink-muted);
+}
+
+.stitch-landing .hero-status-pill > i {
+  display: none;
+}
+
+.stitch-landing .hero-status-pill b {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--st-secondary-95);
+  color: var(--st-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.stitch-landing .marketing-hero h1 {
+  max-width: 920px;
+  margin: 24px 0 18px;
+  font-family: "Jost", "Manrope", Arial, sans-serif;
+  font-size: clamp(34px, 4.3vw, 54px);
+  line-height: 1.13;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+
+.stitch-landing .marketing-hero h1 em,
+.stitch-landing .marketing-hero h1 em .hero-wave-word {
+  background: none;
+  -webkit-background-clip: initial;
+  background-clip: initial;
+  color: var(--st-secondary);
+  filter: none;
+  font-style: normal;
+}
+
+.stitch-landing .hero-description {
+  max-width: 660px;
+  font-size: 16px;
+  line-height: 1.62;
+  color: var(--st-ink-muted);
+}
+
+.stitch-landing .hero-actions {
+  margin-top: 28px;
+  gap: 12px;
+}
+
+.stitch-landing .hero-primary,
+.stitch-landing .hero-secondary {
+  min-height: 48px;
+  padding: 0 26px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.stitch-landing .hero-primary {
+  background: var(--st-primary);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(7, 33, 20, 0.14);
+}
+
+.stitch-landing .hero-primary:hover {
+  background: var(--st-primary-hover);
+  box-shadow: 0 10px 24px rgba(7, 33, 20, 0.2);
+}
+
+.stitch-landing .hero-secondary {
+  background: #ffffff;
+  border: 1px solid #c2c8c2;
+  color: var(--st-ink);
+}
+
+.stitch-landing .hero-secondary:hover {
+  background: var(--st-surface-low);
+  border-color: #9da69e;
+}
+
+.stitch-landing .hero-subproof {
+  margin-top: 28px;
+  gap: 12px 26px;
+  color: var(--st-ink-muted);
+  font-size: 13px;
+}
+
+.stitch-landing .hero-subproof svg {
+  color: var(--st-secondary);
+}
+
+.stitch-landing .hero-scroll-hint {
+  position: relative;
+  z-index: 3;
+  margin-top: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid var(--st-outline-soft);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--st-ink-muted);
+  transition: border-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.stitch-landing .hero-scroll-hint:hover {
+  border-color: var(--st-secondary);
+  color: var(--st-primary);
+  transform: translateY(2px);
+}
+
+/* Kickers & Headings across Sections */
+.stitch-landing .marketing-kicker {
+  font-family: "Radio Canada Big", sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--st-secondary);
+  text-transform: uppercase;
+}
+
+.stitch-landing .marketing-kicker i {
+  display: none;
+}
+
+.stitch-landing .marketing-section {
+  padding: 56px 24px;
+  background: var(--st-surface);
+  scroll-margin-top: 64px;
+}
+
+.stitch-landing .marketing-section.alt {
+  background: var(--st-surface-low);
+  border-top: 1px solid rgba(194, 200, 194, 0.5);
+  border-bottom: 1px solid rgba(194, 200, 194, 0.5);
+}
+
+.stitch-landing .marketing-inner {
+  max-width: 1152px;
+}
+
+.stitch-landing .marketing-section-heading h2 {
+  font-family: "Jost", sans-serif;
+  font-size: 28px;
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+  font-weight: 600;
+  color: var(--st-ink);
+}
+
+.stitch-landing .marketing-section-heading p {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--st-ink-muted);
+}
+
+/* Purpose & Grounded Reply Section */
+.stitch-landing .purpose-section {
+  padding: 56px 24px;
+  background: var(--st-surface);
+  border-bottom: 0;
+}
+
+.stitch-landing .purpose-grid {
+  max-width: 1152px;
+  gap: 36px;
+}
+
+.stitch-landing .purpose-copy h2 {
+  font-family: "Jost", sans-serif;
+  font-size: 28px;
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+  color: var(--st-ink);
+}
+
+.stitch-landing .purpose-copy > p {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--st-ink-muted);
+}
+
+.stitch-landing .purpose-point {
+  background: transparent;
+  border: 0;
+  padding: 6px 0;
+  gap: 14px;
+}
+
+.stitch-landing .purpose-point-icon {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--st-secondary-95);
+  color: var(--st-secondary);
+}
+
+.stitch-landing .purpose-point strong {
+  display: block;
+  font-size: 15px;
+  color: var(--st-ink);
+  margin-bottom: 3px;
+}
+
+.stitch-landing .purpose-point > div span {
+  display: block;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--st-ink-muted);
+}
+
+.stitch-landing .purpose-showcase {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  gap: 16px;
+}
+
+.stitch-landing .purpose-flow-node {
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--st-outline-soft);
+  padding: 14px 16px;
+}
+
+.stitch-landing .purpose-flow-node small {
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--st-secondary);
+}
+
+.stitch-landing .purpose-flow-node strong {
+  font-size: 15px;
+  color: var(--st-ink);
+}
+
+.stitch-landing .purpose-flow-node span {
+  font-size: 13px;
+  color: var(--st-ink-muted);
+}
+
+.stitch-landing .purpose-chat-card {
+  border-radius: 20px;
+  background: #ffffff;
+  border: 1px solid var(--st-outline-soft);
+  padding: 22px;
+  box-shadow: 0 2px 10px rgba(7, 33, 20, 0.04);
+  gap: 14px;
+}
+
+.stitch-landing .purpose-chat-head {
+  font-size: 15px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(194, 200, 194, 0.45);
+}
+
+.stitch-landing .purpose-chat-head span {
+  background: var(--st-secondary-95);
+  color: var(--st-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+}
+
+.stitch-landing .purpose-bubble-user {
+  background: var(--st-primary);
+  color: #ffffff;
+  border-radius: 12px 12px 4px 12px;
+  padding: 11px 15px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.stitch-landing .purpose-bubble-bot {
+  background: var(--st-tertiary-99);
+  border: 1px solid var(--st-tertiary-90);
+  color: var(--st-ink);
+  border-radius: 12px 12px 12px 4px;
+  padding: 14px 16px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.stitch-landing .purpose-bubble-bot em {
+  color: var(--st-ink);
+  font-weight: 700;
+}
+
+.stitch-landing .purpose-citation-bar {
+  background: var(--st-secondary-99);
+  border: 1px solid rgba(187, 241, 164, 0.75);
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 11px;
+  color: var(--st-ink);
+}
+
+.stitch-landing .purpose-citation-bar span:last-child {
+  color: var(--st-secondary);
+}
+
+/* Features, Use Cases & Steps Cards */
+.stitch-landing .marketing-feature,
+.stitch-landing .usecase-card,
+.stitch-landing .marketing-step {
+  background: #ffffff;
+  border: 1px solid var(--st-outline-soft);
+  border-radius: 20px;
+  padding: 24px;
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+
+.stitch-landing .marketing-feature:hover,
+.stitch-landing .usecase-card:hover,
+.stitch-landing .marketing-step:hover {
+  border-color: rgba(58, 105, 44, 0.35);
+  box-shadow: 0 12px 28px rgba(7, 33, 20, 0.06);
+}
+
+.stitch-landing .marketing-feature-icon {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--st-secondary-95);
+  color: var(--st-secondary);
+  box-shadow: none;
+}
+
+.stitch-landing .feature-index {
+  display: none;
+}
+
+.stitch-landing .marketing-feature h3,
+.stitch-landing .usecase-card h3,
+.stitch-landing .marketing-step h3 {
+  font-size: 18px;
+  line-height: 1.35;
+  color: var(--st-ink);
+}
+
+.stitch-landing .marketing-feature p,
+.stitch-landing .usecase-card p,
+.stitch-landing .marketing-step p {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--st-ink-muted);
+}
+
+.stitch-landing .usecase-card small {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--st-secondary);
+}
+
+.stitch-landing .marketing-step span {
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--st-secondary);
+}
+
+.stitch-landing .marketing-step code {
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 12px;
+  color: var(--st-ink);
+  background: var(--st-surface-low);
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+/* Dark Forest Launch CTA Banner */
+.stitch-landing .marketing-cta {
+  max-width: 1152px;
+  margin: 56px auto 64px;
+  padding: 40px 44px;
+  border-radius: 20px;
+  background: var(--st-primary);
+  color: #ffffff;
+  box-shadow: 0 18px 42px rgba(7, 33, 20, 0.14);
+}
+
+.stitch-landing .marketing-cta::after {
+  display: none;
+}
+
+.stitch-landing .marketing-cta .marketing-kicker {
+  color: var(--st-secondary-90);
+  margin-bottom: 8px;
+}
+
+.stitch-landing .marketing-cta h2 {
+  font-family: "Jost", sans-serif;
+  font-size: 28px;
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+}
+
+.stitch-landing .marketing-cta p {
+  color: #daf8e3;
+  font-size: 14px;
+}
+
+.stitch-landing .marketing-cta .marketing-btn.primary {
+  background: var(--st-secondary-95);
+  color: var(--st-primary);
+}
+
+.stitch-landing .marketing-cta .marketing-btn.primary:hover {
+  background: var(--st-secondary-90);
+}
+
+/* Footer */
+.stitch-landing .marketing-footer {
+  background: #ffffff;
+  border-top: 1px solid var(--st-outline-soft);
+  padding: 24px;
+  color: var(--st-ink-muted);
+  font-size: 13px;
+}
+
+.stitch-landing .marketing-footer-inner {
+  max-width: 1152px;
+}
+
+.stitch-landing .marketing-footer-links a:hover {
+  color: var(--st-ink);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:has(.stitch-landing) {
+    scroll-behavior: smooth;
+  }
+}
+
+@media (max-width: 760px) {
+  .stitch-landing .marketing-nav {
+    height: auto;
+    padding: 12px 16px;
+  }
+  .stitch-landing .marketing-nav-inner {
+    flex-wrap: wrap;
+  }
+  .stitch-landing .marketing-hero {
+    min-height: calc(100svh - 108px);
+    padding: 40px 16px 32px;
+  }
+  .stitch-landing .marketing-cta {
+    margin: 40px 16px 48px;
+    padding: 26px;
+  }
+}

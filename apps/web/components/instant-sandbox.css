@@ -1,119 +1,172 @@
 .sandbox-section {
-  padding: 72px 24px 82px;
-  background: linear-gradient(180deg, #f7f8f4 0%, #ffffff 100%);
-  border-bottom: 1px solid #eaede4;
+  padding: 56px 24px 64px;
+  background: #f1f5ee;
+  border-top: 1px solid rgba(194, 200, 194, 0.5);
+  border-bottom: 1px solid rgba(194, 200, 194, 0.5);
+  scroll-margin-top: 64px;
 }
 
 .sandbox-inner {
-  max-width: 1140px;
+  max-width: 1152px;
   margin: 0 auto;
 }
 
 .sandbox-header {
-  max-width: 720px;
-  margin: 0 auto 36px;
+  max-width: 680px;
+  margin: 0 auto 24px;
   text-align: center;
 }
 
 .sandbox-header h2 {
-  font-family: Manrope, Arial, sans-serif;
-  font-size: clamp(28px, 3.8vw, 42px);
-  line-height: 1.12;
-  letter-spacing: -1.4px;
-  margin: 12px 0 12px;
-  color: #20251f;
+  font-family: "Jost", Manrope, Arial, sans-serif;
+  font-size: 28px;
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+  font-weight: 600;
+  margin: 10px 0 10px;
+  color: #181d19;
 }
 
 .sandbox-header p {
-  font-size: 15px;
-  line-height: 1.7;
-  color: #636b5e;
+  max-width: 560px;
+  margin: 0 auto;
+  font-size: 14px;
+  line-height: 1.55;
+  color: #424843;
+  text-wrap: balance;
 }
 
 .sandbox-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
-  gap: 28px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
   align-items: stretch;
 }
 
 .sandbox-builder-card,
 .sandbox-preview-card {
   background: #ffffff;
-  border: 1px solid #e2e7da;
-  border-radius: 20px;
+  border: 1px solid rgba(194, 200, 194, 0.6);
+  border-radius: 24px;
   padding: 24px;
-  box-shadow: 0 22px 60px #2435210d;
+  box-shadow: 0 2px 10px rgba(7, 33, 20, 0.04);
   display: flex;
   flex-direction: column;
   gap: 18px;
 }
 
+.sandbox-builder-card input[type="text"],
+.sandbox-builder-card input[type="url"],
+.sandbox-builder-card textarea {
+  border: 1px solid #c2c8c2;
+  border-radius: 10px;
+  padding: 11px 13px;
+  font-size: 14px;
+  color: #181d19;
+  background: #ffffff;
+}
+
+.sandbox-builder-card input:focus,
+.sandbox-builder-card textarea:focus {
+  border-color: #072114;
+  box-shadow: 0 0 0 3px rgba(187, 241, 164, 0.55);
+}
+
 .sandbox-step-block {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 
 .sandbox-step-label {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 1px;
-  color: #5f723e;
-  text-transform: uppercase;
+  font-size: 14px;
+  font-weight: 600;
+  color: #181d19;
 }
 
-.sandbox-stepper {
+.sandbox-step-label span:last-child {
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 11px;
+  font-weight: 500;
+  color: #424843;
+}
+
+nav.sandbox-stepper {
   display: flex;
+  flex-direction: row;
   align-items: center;
+  justify-content: center;
+  margin-bottom: 24px;
+  width: 100%;
+}
+
+.sandbox-stepper-pill {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
   gap: 8px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid #edf0e6;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 
 .sandbox-step-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
+  gap: 7px;
+  padding: 7px 14px;
   border-radius: 999px;
-  border: 1px solid #e4e8dc;
-  background: #f9faf6;
-  color: #778070;
-  font-size: 11.5px;
-  font-weight: 700;
-  transition: all 0.15s ease;
+  border: 1px solid rgba(194, 200, 194, 0.65);
+  background: transparent;
+  color: #424843;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color 140ms ease-out, color 140ms ease-out, border-color 140ms ease-out, transform 140ms ease-out;
+}
+
+.sandbox-step-chip:hover:not(:disabled):not(.active) {
+  background: rgba(255, 255, 255, 0.55);
+  border-color: #9da69e;
+  color: #181d19;
 }
 
 .sandbox-step-chip span {
-  font-size: 10px;
+  font-family: "Spline Sans Mono", monospace;
+  font-size: 11px;
+  font-weight: 500;
   opacity: 0.78;
 }
 
 .sandbox-step-chip.active {
-  background: #212e21;
-  border-color: #212e21;
-  color: #f4f7ef;
+  background: #072114;
+  border-color: #072114;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(7, 33, 20, 0.14);
+}
+
+.sandbox-step-chip.active span {
+  color: #bbf1a4;
+  opacity: 1;
 }
 
 .sandbox-step-chip.done {
-  background: #eff5e2;
-  border-color: #c7d9a4;
-  color: #36521f;
+  background: rgba(203, 255, 181, 0.55);
+  border-color: rgba(58, 105, 44, 0.3);
+  color: #1d3628;
 }
 
 .sandbox-step-chip:disabled {
   cursor: default;
-  opacity: 0.75;
+  opacity: 0.55;
 }
 
-.sandbox-step-sep {
-  flex: 1;
-  height: 1px;
-  background: #e7ebe0;
-  display: block;
+.sandbox-step-chevron {
+  color: #9da69e;
+  flex-shrink: 0;
 }
 
 .sandbox-slide {
@@ -154,41 +207,40 @@
   justify-content: flex-start;
   gap: 10px;
   padding: 12px;
-  border-radius: 12px;
-  border: 1px solid #e3e7dc;
-  background: #fbfcf9;
-  color: #2c3528;
+  border-radius: 16px;
+  border: 1px solid rgba(194, 200, 194, 0.7);
+  background: #ffffff;
+  color: #181d19;
   text-align: left;
-  transition: border-color 0.15s, background 0.15s, transform 0.15s, box-shadow 0.15s;
+  transition: border-color 120ms ease-out, background-color 120ms ease-out;
 }
 
 .sandbox-role-btn:hover {
-  border-color: #b7cb8d;
-  background: #f5f9ec;
-  transform: translateY(-1px);
+  background: #f1f5ee;
+  border-color: #9ba59d;
 }
 
 .sandbox-role-btn.active {
-  border-color: #273b2c;
-  background: #212e21;
-  color: #f4f7ef;
-  box-shadow: 0 10px 22px #212e211c;
+  border: 2px solid #072114;
+  background: #f7ffed;
+  color: #181d19;
+  box-shadow: none;
 }
 
 .sandbox-role-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  background: color-mix(in srgb, var(--role-accent, #5d8c2f) 16%, #ffffff);
-  color: var(--role-accent, #5d8c2f);
+  background: #f1f5ee;
+  color: #424843;
 }
 
 .sandbox-role-btn.active .sandbox-role-icon {
-  background: #d6ff63;
-  color: #1f2d1b;
+  background: #cbffb5;
+  color: #3a692c;
 }
 
 .sandbox-role-copy {
@@ -198,22 +250,23 @@
 }
 
 .sandbox-role-copy strong {
-  font-size: 12.5px;
-  font-weight: 700;
-  line-height: 1.25;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #181d19;
 }
 
 .sandbox-role-copy small {
-  font-size: 10.5px;
-  line-height: 1.3;
-  color: #717a6b;
+  font-size: 12px;
+  line-height: 1.35;
+  color: #424843;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .sandbox-role-btn.active .sandbox-role-copy small {
-  color: #c8d3be;
+  color: #424843;
 }
 
 .sandbox-slide-backrow {
@@ -268,42 +321,45 @@
 }
 
 .sandbox-role-pack {
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: #f6f9ee;
-  border: 1px solid #dfe7cf;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: #f7ffed;
+  border: 1px solid rgba(187, 241, 164, 0.75);
   display: grid;
-  gap: 7px;
+  gap: 8px;
 }
 
 .sandbox-role-pack-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px 14px;
 }
 
 .sandbox-role-pack-chips span {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: #ffffff;
-  border: 1px solid #dce4cb;
-  font-size: 11px;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
   font-weight: 600;
-  color: #314324;
+  color: #181d19;
 }
 
 .sandbox-role-pack-chips svg {
-  color: #5b8730;
+  color: #3a692c;
   flex-shrink: 0;
 }
 
 .sandbox-role-pack small {
-  font-size: 11.5px;
-  color: #515e49;
+  font-size: 12.5px;
+  color: #424843;
   line-height: 1.45;
+}
+
+.sandbox-role-pack small b {
+  color: #181d19;
 }
 
 .sandbox-source-tabs {
@@ -392,21 +448,20 @@
 .sandbox-submit-btn {
   width: 100%;
   min-height: 46px;
-  border-radius: 10px;
-  background: #d6ff63;
-  color: #212c1a;
+  border-radius: 12px;
+  background: #072114;
+  color: #ffffff;
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  transition: background 0.15s, transform 0.15s;
+  transition: background-color 120ms ease-out;
 }
 
 .sandbox-submit-btn:hover:not(:disabled) {
-  background: #c9f54e;
-  transform: translateY(-1px);
+  background: #1d3628;
 }
 
 .sandbox-error {
@@ -440,40 +495,43 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #ecefe6;
+  padding-bottom: 10px;
+  border-bottom: 0;
 }
 
 .sandbox-status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 11px;
-  font-weight: 700;
-  color: #466027;
-  background: #eef5df;
-  padding: 5px 10px;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #3a692c;
+  background: #f7ffed;
+  border: 1px solid rgba(187, 241, 164, 0.8);
+  padding: 5px 12px;
   border-radius: 999px;
 }
 
 .sandbox-status-pill.draft {
-  color: #5b6356;
-  background: #f2f4ee;
+  color: #3a692c;
+  background: #f7ffed;
+  border-color: rgba(187, 241, 164, 0.8);
 }
 
 .sandbox-meta-strip {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  font-family: "Spline Sans Mono", monospace;
   font-size: 11px;
-  color: #626a5d;
+  color: #424843;
 }
 
 .sandbox-meta-strip span {
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: #f5f7f1;
-  border: 1px solid #e6eae0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #f1f5ee;
+  border: 0;
 }
 
 .sandbox-chat-frame {
@@ -486,7 +544,7 @@
   width: 100%;
   height: 470px;
   max-height: 470px;
-  border: 1px solid #e3e8dc;
+  border: 1px solid #e4dfff;
 }
 
 .sandbox-chat-frame .chat-welcome {
@@ -500,37 +558,38 @@
   justify-content: space-between;
   gap: 10px;
   padding-top: 8px;
-  border-top: 1px solid #ecefe6;
+  border-top: 1px solid rgba(194, 200, 194, 0.45);
 }
 
 .sandbox-claim-btn {
   flex: 1;
   min-width: 220px;
-  min-height: 42px;
-  padding: 10px 16px;
-  border-radius: 9px;
-  background: #273b2c;
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: 12px;
+  background: #072114;
   color: #ffffff;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 13.5px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
+  transition: background-color 120ms ease-out;
 }
 
 .sandbox-claim-btn:hover:not(:disabled) {
-  background: #1f3023;
+  background: #1d3628;
 }
 
 .sandbox-reset-btn {
   min-height: 42px;
-  padding: 10px 13px;
-  border-radius: 9px;
-  border: 1px solid #dde2d4;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid #c2c8c2;
   background: #ffffff;
-  color: #464e41;
-  font-size: 12px;
+  color: #181d19;
+  font-size: 12.5px;
   font-weight: 600;
 }
 
@@ -579,7 +638,7 @@
 .sandbox-build-bar > div {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #5d8c2f 0%, #9fd83b 100%);
+  background: linear-gradient(90deg, #072114 0%, #3a692c 60%, #7164e7 100%);
   transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -724,19 +783,19 @@
   gap: 8px;
 }
 
-/* Agent Blueprint Card (shown before Launch; real Chat unlocks after launch) */
+/* Agent Blueprint Card (Stitch tertiary-99 lavender surface before Launch; live Chat unlocks after launch) */
 .sandbox-blueprint-card {
   width: 100%;
-  height: 470px;
+  min-height: 470px;
+  height: 100%;
   border-radius: 16px;
-  border: 1px solid #dfe5d6;
-  background: var(--bp-surface, #fcfdf9);
-  padding: 18px;
+  border: 1px solid #e4dfff;
+  background: #fffbff;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 12px;
-  overflow-y: auto;
 }
 
 .sandbox-blueprint-top {
@@ -744,14 +803,14 @@
   align-items: center;
   gap: 11px;
   padding-bottom: 12px;
-  border-bottom: 1px solid color-mix(in srgb, var(--bp-ink) 12%, var(--bp-surface));
+  border-bottom: 1px solid #e4dfff;
 }
 
 .sandbox-blueprint-avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  background: var(--bp-accent);
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  background: #7164e7;
   color: #ffffff;
   display: grid;
   place-items: center;
@@ -760,26 +819,28 @@
 
 .sandbox-blueprint-top strong {
   display: block;
-  font-size: 14px;
-  color: var(--bp-ink);
+  font-size: 15px;
+  color: #181d19;
 }
 
 .sandbox-blueprint-top span {
   display: block;
-  font-size: 11.5px;
-  color: var(--bp-muted);
+  font-size: 13px;
+  color: #424843;
 }
 
 .sandbox-blueprint-badge {
   margin-left: auto;
   font-style: normal;
-  font-size: 10.5px;
-  font-weight: 700;
-  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 4px 10px;
   border-radius: 999px;
   background: #ffffff;
-  border: 1px solid color-mix(in srgb, var(--bp-accent) 32%, #dfe5d6);
-  color: var(--bp-ink);
+  border: 1px solid #e4dfff;
+  color: #424843;
   white-space: nowrap;
 }
 
@@ -789,37 +850,38 @@
 }
 
 .sandbox-blueprint-section small {
-  font-size: 10px;
-  font-weight: 800;
+  font-size: 11px;
+  font-weight: 600;
   letter-spacing: 0.06em;
-  color: var(--bp-muted);
+  text-transform: uppercase;
+  color: #424843;
 }
 
 .sandbox-blueprint-section p {
   margin: 0;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: #ffffffd9;
-  border: 1px solid color-mix(in srgb, var(--bp-ink) 10%, #ffffff);
-  font-size: 12.5px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #e4dfff;
+  font-size: 14px;
   line-height: 1.5;
-  color: var(--bp-ink);
+  color: #181d19;
 }
 
 .sandbox-blueprint-prompts {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 6px;
 }
 
 .sandbox-blueprint-prompts span {
-  padding: 6px 10px;
+  padding: 8px 14px;
   border-radius: 999px;
   background: #ffffff;
-  border: 1px solid color-mix(in srgb, var(--bp-accent) 28%, #dfe5d6);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--bp-ink);
+  border: 1px solid rgba(194, 200, 194, 0.65);
+  font-size: 13px;
+  font-weight: 400;
+  color: #181d19;
 }
 
 .sandbox-blueprint-chips {
@@ -831,47 +893,54 @@
 .sandbox-blueprint-chips span {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--bp-accent) 12%, #ffffff);
-  font-size: 11px;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: #f3eeff;
+  font-size: 11.5px;
   font-weight: 600;
-  color: var(--bp-ink);
+  color: #160067;
+}
+
+.sandbox-blueprint-chips svg {
+  color: #5849cc;
 }
 
 .sandbox-blueprint-workflow {
-  font-size: 11.5px;
-  color: var(--bp-muted);
+  font-size: 12px;
+  color: #424843;
   line-height: 1.45;
   padding-top: 2px;
 }
 
 .sandbox-blueprint-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: 11px;
-  background: #ffffff;
-  border: 1px dashed color-mix(in srgb, var(--bp-accent) 42%, #d5ddd0);
-  font-size: 11.5px;
-  color: var(--bp-muted);
+  padding-top: 12px;
+  border-top: 1px solid #e4dfff;
+  font-size: 13px;
+  color: #424843;
 }
 
 .sandbox-blueprint-foot button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 11px;
+  padding: 4px 2px;
   border-radius: 8px;
-  background: var(--bp-accent);
-  color: #ffffff;
-  font-size: 11.5px;
-  font-weight: 700;
+  background: transparent;
+  color: #5849cc;
+  font-size: 13px;
+  font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.sandbox-blueprint-foot button:hover {
+  color: #160067;
 }
 
 /* Stitch / Multiplayer Ghost Cursor Live Assembly Canvas */
@@ -880,9 +949,9 @@
   width: 100%;
   height: 470px;
   border-radius: 16px;
-  border: 1px solid #dfe5d6;
-  background: var(--stitch-surface, #ffffff);
-  padding: 14px;
+  border: 1px solid #e4dfff;
+  background: #fffbff;
+  padding: 16px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -903,14 +972,14 @@
 
 .sandbox-stitch-cursor span {
   margin-top: 14px;
-  padding: 3px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
-  background: #212e21;
-  color: #d6ff63;
+  background: #072114;
+  color: #cbffb5;
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 700;
   white-space: nowrap;
-  box-shadow: 0 6px 14px #1722142b;
+  box-shadow: 0 6px 14px rgba(7, 33, 20, 0.2);
 }
 
 .sandbox-stitch-cursor.phase-0 { transform: translate(150px, 34px); }

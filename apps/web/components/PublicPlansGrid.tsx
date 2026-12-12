@@ -61,43 +61,62 @@ export default function PublicPlansGrid() {
   }, []);
 
   if (loading) {
-    return <p className="marketing-kicker" style={{ marginTop: 24 }}>Loading available plans…</p>;
+    return (
+      <div className="plans-grid" aria-busy="true" aria-label="Loading plans">
+        <div className="plans-loading-card" />
+        <div className="plans-loading-card" />
+        <div className="plans-loading-card" />
+      </div>
+    );
   }
   if (error) {
-    return <p style={{ color: "#a14a3c", marginTop: 24 }}>{error}</p>;
+    return <div className="plans-state-box is-error">{error}</div>;
   }
   if (!plans.length) {
-    return <p style={{ color: "#65705f", marginTop: 24 }}>No plans are published yet. Sign in to your workspace for billing details.</p>;
+    return (
+      <div className="plans-state-box">
+        No plans are published yet. Sign in to your workspace for billing details.
+      </div>
+    );
   }
 
   return (
-    <div className="marketing-feature-grid">
+    <div className="plans-grid">
       {plans.map((plan, i) => {
         const isFree = plan.slug === "free";
+        const isPopular = i === 1 && !isFree;
         const bots = Number(plan.bots || 0);
         const docs = Number(plan.documents || 0);
         const tokens = Number(plan.tokens || 0);
         const items = [
-          `${bots.toLocaleString()} ${bots === 1 ? "agent" : "agents"}`,
+          `${bots.toLocaleString()} ${bots === 1 ? "AI agent" : "AI agents"}`,
           `${docs.toLocaleString()} knowledge ${docs === 1 ? "source" : "sources"}`,
           `${tokens.toLocaleString()} tokens ${isFree ? "for 30 days" : "per billing period"}`,
-          "Citations, analytics & website widget",
+          "Printable QR poster, share link & site widget",
+          "Citations, workflows, Lead Inbox & analytics",
         ];
         return (
-          <article className="marketing-feature" key={plan.slug || plan.name}>
-            <span className="marketing-kicker">{isFree ? "GET STARTED" : i === 1 ? "POPULAR PLAN" : "PAID PLAN"}</span>
-            <h3 style={{ fontSize: 24, marginTop: 14 }}>{plan.name}</h3>
-            <strong style={{ display: "block", fontSize: 19, marginBottom: 16 }}>{formatPlanPrice(plan, provider)}</strong>
-            <ul style={{ listStyle: "none", padding: 0, display: "grid", gap: 12, color: "#65705f", fontSize: 13 }}>
-              {items.map((item) => (
-                <li key={item} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Check size={15} color="#71913c" />
-                  {item}
-                </li>
-              ))}
-            </ul>
-            <Link className="marketing-btn primary" style={{ width: "100%", marginTop: 22 }} href="/agents">
-              {isFree ? "Create a free account" : "View plan options"}
+          <article className={`plan-card${isPopular ? " is-popular" : ""}`} key={plan.slug || plan.name}>
+            <div>
+              <div className="plan-card-head">
+                <span className="plan-card-kicker">
+                  {isFree ? "GET STARTED" : isPopular ? "MOST POPULAR" : "SCALE PLAN"}
+                </span>
+                {isPopular && <span className="plan-card-badge">Recommended</span>}
+              </div>
+              <h3 className="plan-card-title">{plan.name}</h3>
+              <strong className="plan-card-price">{formatPlanPrice(plan, provider)}</strong>
+              <ul className="plan-card-list">
+                {items.map((item) => (
+                  <li key={item}>
+                    <Check size={15} />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <Link className="plan-card-btn" href="/agents">
+              {isFree ? "Create a free account" : `Get started with ${plan.name}`}
               <ArrowRight size={15} />
             </Link>
           </article>

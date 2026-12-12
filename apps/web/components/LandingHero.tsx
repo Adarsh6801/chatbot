@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useRef } from "react";
 import Link from "next/link";
-import { ArrowRight, CheckCircle2 } from "lucide-react";
+import { ArrowRight, CheckCircle2, ChevronDown } from "lucide-react";
 import AntigravityCanvas, { type WaveRipple } from "@/components/AntigravityCanvas";
 
 type WordBody = {
@@ -182,5 +182,9 @@ export default function LandingHero() {
         <span><CheckCircle2 size={15}/> Shareable link, QR poster &amp; embed</span>
       </div>
     </div>
+    <a className="hero-scroll-hint" href="#try-instant-builder">
+      <span>Try live builder in 15s</span>
+      <ChevronDown size={15} />
+    </a>
   </section>;
 }
