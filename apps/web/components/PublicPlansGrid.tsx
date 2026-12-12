@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Check } from "lucide-react";
 import { API } from "@/lib/api";
+import { IntegrationLogo, INTEGRATION_META } from "@/components/IntegrationLogos";
 
 type PublicPlan = {
   slug: string;
@@ -11,6 +12,7 @@ type PublicPlan = {
   bots?: number;
   documents?: number;
   tokens?: number;
+  integrations?: string[];
   stripe_amount?: number | null;
   stripe_currency?: string | null;
   razorpay_amount?: number | null;
@@ -95,6 +97,7 @@ export default function PublicPlansGrid() {
           "Printable QR poster, share link & site widget",
           "Citations, workflows, Lead Inbox & analytics",
         ];
+        const planApps = Array.isArray(plan.integrations) ? plan.integrations : [];
         return (
           <article className={`plan-card${isPopular ? " is-popular" : ""}`} key={plan.slug || plan.name}>
             <div>
@@ -113,6 +116,34 @@ export default function PublicPlansGrid() {
                     <span>{item}</span>
                   </li>
                 ))}
+                <li>
+                  <Check size={15} />
+                  {planApps.length ? (
+                    <span className="plan-integrations-preview" style={{ display: "inline-flex", flexWrap: "wrap", gap: 6 }}>
+                      {planApps.map((appId) => (
+                        <span
+                          key={appId}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 5,
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                            border: "1px solid #d6dfd2",
+                            background: "#f7faf5",
+                            fontSize: 12,
+                            fontWeight: 600,
+                          }}
+                        >
+                          <IntegrationLogo id={appId} size={14} />
+                          {INTEGRATION_META[appId as keyof typeof INTEGRATION_META]?.name || appId}
+                        </span>
+                      ))}
+                    </span>
+                  ) : (
+                    <span>Web channels only (upgrade for Telegram, Slack & WhatsApp)</span>
+                  )}
+                </li>
               </ul>
             </div>
             <Link className="plan-card-btn" href="/agents">

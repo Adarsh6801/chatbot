@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .config import PUBLIC_WEB_URL
 from .database import User, WebhookEvent, Payment, BillingAttempt, AppSetting, TokenUsage, get_db, now, uid
 from .payment_settings import get_payment_provider, payment_provider_status
-from .plan_catalog import get_plan, get_plan_catalog, provider_plan_slug, get_plan_limits
+from .plan_catalog import INTEGRATION_CATALOG, get_plan, get_plan_catalog, provider_plan_slug, get_plan_limits
 from .security import current_user
 from .slack import notify_subscription_event
 
@@ -21,7 +21,7 @@ router = APIRouter(prefix="/api/v1", tags=["billing"])
 @router.get('/billing/plans')
 def available_plans(db: Session = Depends(get_db)):
     provider = get_payment_provider(db)
-    return {'provider': provider, 'plans': _public_plans(db, provider)}
+    return {'provider': provider, 'plans': _public_plans(db, provider), 'integration_catalog': INTEGRATION_CATALOG}
 
 def _public_plans(db, provider=None):
     provider = provider or get_payment_provider(db)
@@ -31,8 +31,10 @@ def _public_plans(db, provider=None):
     return items
 
 def _public_plan(plan, provider=None):
-    fields = ('slug','name','active','bots','documents','messages','tokens','stripe_amount','stripe_currency','razorpay_amount','razorpay_currency')
+    fields = ('slug','name','active','bots','documents','messages','tokens','integrations','stripe_amount','stripe_currency','razorpay_amount','razorpay_currency')
     result = {key: plan.get(key) for key in fields}
+    if result.get('integrations') is None:
+        result['integrations'] = []
     if provider:
         provider_key = 'stripe_price_id' if provider == 'stripe' else 'razorpay_plan_id'
         result['checkout_available'] = plan.get('slug') == 'free' or bool(plan.get(provider_key) or os.getenv(f"{'STRIPE' if provider == 'stripe' else 'RAZORPAY'}_{plan.get('slug','').upper()}_{'PRICE_ID' if provider == 'stripe' else 'PLAN_ID'}"))

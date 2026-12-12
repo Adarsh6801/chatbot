@@ -1,0 +1,365 @@
+.channels-panel {
+  margin-top: 0;
+}
+
+.channels-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.channels-header h2 {
+  margin: 4px 0 6px;
+}
+
+.channels-header p {
+  margin: 0;
+  color: var(--muted, #626b62);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.channels-plan-pill {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #edf5ea;
+  color: #163d28;
+  text-transform: capitalize;
+}
+
+.channels-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 13px;
+  margin-bottom: 14px;
+}
+
+.channels-loading {
+  color: var(--muted, #626b62);
+  font-size: 13px;
+}
+
+.channels-grid {
+  display: grid;
+  gap: 16px;
+}
+
+.channel-card {
+  border: 1px solid var(--line, #e2e7e0);
+  border-radius: 14px;
+  background: #fbfcf9;
+  padding: 18px;
+  transition: border-color 0.15s ease;
+}
+
+.channel-card.is-connected {
+  background: #ffffff;
+  border-color: #9ed784;
+}
+
+.channel-card.is-locked {
+  background: #f8faf6;
+}
+
+.channel-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.channel-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  flex: 1;
+  min-width: 240px;
+}
+
+.channel-logo-wrap {
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #e5eae2;
+  display: grid;
+  place-items: center;
+  flex: none;
+  box-shadow: 0 2px 8px rgba(7, 33, 20, 0.05);
+}
+
+.channel-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.channel-title-row h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.channel-identity p {
+  margin: 4px 0 0;
+  color: var(--muted, #626b62);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.channel-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.channel-badge.is-live {
+  background: #e3f7e8;
+  color: #0e6535;
+}
+
+.channel-badge.is-ready {
+  background: #edf5ea;
+  color: #1f4730;
+}
+
+.channel-badge.is-paused {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.channel-badge.is-locked,
+.channel-badge.is-soon {
+  background: #eef1ed;
+  color: #4b554b;
+}
+
+.channel-doc-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #14532d;
+  text-decoration: none;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid #d9e5d6;
+  background: #ffffff;
+}
+
+.channel-doc-link:hover {
+  background: #f0f6ee;
+}
+
+.channel-lock-box {
+  margin-top: 14px;
+  padding: 13px 15px;
+  border-radius: 10px;
+  border: 1px dashed #cfd8cc;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.channel-lock-box p {
+  margin: 0;
+  font-size: 13px;
+  color: #4a544a;
+}
+
+.channel-body {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid #e7ece5;
+}
+
+.channel-connected-box,
+.channel-form,
+.channel-slack-setup {
+  display: grid;
+  gap: 12px;
+}
+
+.channel-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.channel-meta-row strong {
+  display: block;
+  font-size: 14.5px;
+}
+
+.channel-meta-row small {
+  color: var(--muted, #626b62);
+  font-size: 12.5px;
+}
+
+.channel-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #f3f6f1;
+  border: 1px solid #e0e6dd;
+}
+
+.channel-copy-row code {
+  flex: 1;
+  min-width: 200px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.channel-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.channel-body label {
+  display: grid;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #2f382f;
+}
+
+.channel-body input[type="text"],
+.channel-body input[type="password"],
+.channel-body input:not([type]) {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #d5ddd2;
+  border-radius: 9px;
+  background: #ffffff;
+  font-size: 13px;
+}
+
+.channel-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.channel-check-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.channel-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.channel-oauth-btn {
+  width: fit-content;
+}
+
+.channel-hint-warn {
+  margin: 0;
+  font-size: 12.5px;
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  padding: 8px 11px;
+  border-radius: 8px;
+}
+
+.channel-test-output {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #f1f8ef;
+  border: 1px solid #cde4c4;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.plan-integrations-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.plan-app-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #dce4d8;
+  background: #f8fbf6;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1f3325;
+}
+
+.channel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #eef4ec;
+  color: #1c3d26;
+  text-transform: capitalize;
+}
+
+.handoff-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: #f5f8f3;
+  border: 1px solid #e1e8de;
+  margin-bottom: 10px;
+}
+
+.handoff-reply-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.handoff-reply-form input {
+  flex: 1;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid #d5ddd2;
+}

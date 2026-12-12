@@ -154,12 +154,13 @@ def create_chat_stream_response(
                                 source='subscription' if from_topup == 0 else 'topup' if from_subscription == 0 else 'subscription+topup',
                             )
                         )
+                flag_reason = None
                 if record_flags:
                     evidence_words = set(words(' '.join(h['chunk'].content for h in hits)))
                     answer_words = set(words(answer))
                     support = len(answer_words & evidence_words) / max(len(answer_words), 1)
                     missing_citations = bool(hits) and not re.search(r'\[\d+\]', answer)
-                    reason = (
+                    flag_reason = (
                         (block_reason or 'prompt_injection')
                         if blocked
                         else 'no_answer'
@@ -172,8 +173,8 @@ def create_chat_stream_response(
                         if re.search(r'\b(angry|useless|terrible|frustrated|hate)\b', user_message_text, re.I)
                         else None
                     )
-                    if reason:
-                        store.add(Flag(bot_id=bot_id, question=user_message_text, reason=reason))
+                    if flag_reason:
+                        store.add(Flag(bot_id=bot_id, question=user_message_text, reason=flag_reason))
                 store.commit()
                 record_bot_log(
                     store,
@@ -195,6 +196,23 @@ def create_chat_stream_response(
                     },
                 )
                 trace_id = stored.id
+            try:
+                from .channels import dispatch_channel_alerts
+                wf_vars = (workflow_result or {}).get('state', {}).get('variables') or {}
+                captured_lead = None
+                if workflow_result and any(wf_vars.get(k) for k in ('email', 'phone', 'whatsapp')):
+                    captured_lead = {
+                        'name': str(wf_vars.get('visitor_name') or wf_vars.get('name') or 'Visitor').strip(),
+                        'email': str(wf_vars.get('email') or '').strip(),
+                        'phone': str(wf_vars.get('phone') or wf_vars.get('whatsapp') or '').strip(),
+                        'need': str(wf_vars.get('need') or wf_vars.get('preference') or user_message_text).strip(),
+                    }
+                if captured_lead:
+                    asyncio.create_task(dispatch_channel_alerts(bot_id, lead=captured_lead))
+                elif flag_reason and abstain:
+                    asyncio.create_task(dispatch_channel_alerts(bot_id, flag={'question': user_message_text, 'reason': flag_reason}))
+            except Exception:
+                pass
             if export_langfuse:
                 await export_trace(
                     trace_id,

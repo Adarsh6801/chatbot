@@ -230,3 +230,140 @@ Open **Support** in the workspace and create a ticket. Include the affected agen
         ]
     },
 ]
+
+INTEGRATIONS_DOCUMENTATION = {
+    'title': 'Integrations',
+    'slug': 'integrations',
+    'description': 'Step-by-step guides to connect Telegram, Slack, and WhatsApp Business to your subscribed agents.',
+    'position': 6,
+    'pages': [
+        {
+            'title': 'Connect Telegram Bot',
+            'slug': 'connect-telegram-bot',
+            'summary': 'Create a Telegram bot with @BotFather and connect 2-way AI replies and owner alerts in under 3 minutes.',
+            'position': 0,
+            'content': '''Connect your Sloty agent to Telegram so customers, students, or community members can message your bot directly inside Telegram while conversations and leads sync to your Sloty workspace.
+
+## Before you begin
+
+- Make sure your subscription plan includes **Telegram**. (If it is locked, upgrade in **Plans** or ask an administrator to enable Telegram on your plan.)
+- Make sure your agent has indexed **Knowledge** sources and is **Published**.
+
+## Step 1: Create your bot in Telegram
+
+1. Open Telegram and search for **`@BotFather`** (verified blue checkmark).
+2. Send `/newbot` and follow the prompts:
+   - Enter a display name (for example, `Acme Support Bot`).
+   - Enter a unique username ending in `bot` (for example, `acme_support_bot`).
+3. `@BotFather` will reply with an HTTP API token looking like `123456789:AAH...`. Copy this token and keep it secret.
+
+## Step 2: Connect the token in Sloty
+
+1. Open your agent in Sloty and go to the **Integrations** tab.
+2. Click **Connect** on the **Telegram** card.
+3. Paste your `@BotFather` bot token.
+4. *(Optional for local development)* If your Sloty API runs on `localhost`, paste your HTTPS tunnel URL (for example `https://your-tunnel.ngrok-free.app`) in **Public Webhook Base URL** so Telegram can reach your webhook. On a live HTTPS domain, leave it blank.
+5. Click **Connect Telegram Bot**.
+
+Sloty validates the token with Telegram (`getMe`), encrypts it at rest, registers the webhook with a signed `X-Telegram-Bot-Api-Secret-Token`, and verifies connection health.
+
+## Step 3: Enable Lead & Gap Alerts *(Optional)*
+
+1. To receive new Lead Inbox captures or unanswered-question (`Flag`) alerts inside a Telegram chat or group:
+   - Send `/start` to your bot in that Telegram chat (or add the bot to your team group), then copy the numeric **Alert Chat ID** shown in recent logs or `@userinfobot`.
+   - Enter the **Alert Chat ID** in the Telegram connection settings and toggle **Send lead & gap alerts**.
+
+## Step 4: Test and take over anytime
+
+1. Open `https://t.me/<your_bot_username>` and send a question grounded in your agent's knowledge.
+2. View the full thread inside **Conversations** with the `Telegram` badge.
+3. Click **Take over chat** whenever a human needs to reply manually—your replies go straight back to the customer on Telegram.
+
+## Troubleshooting
+
+- **Bot does not reply on `localhost`:** Telegram requires a public **HTTPS** webhook URL. Run a tunnel (`ngrok` or Cloudflare Tunnel) and save the HTTPS URL via **Sync Webhook**.
+- **`403` Plan error:** Telegram is enabled per subscription plan in Admin → Plans.'''
+        },
+        {
+            'title': 'Connect Slack Workspace',
+            'slug': 'connect-slack-workspace',
+            'summary': 'Install your agent in Slack for @mentions, DMs, threaded AI answers, and #channel lead alerts.',
+            'position': 1,
+            'content': '''Connect your Sloty agent to a Slack workspace so teammates or shared Slack Connect customers can `@mention` or DM your agent, and qualified leads or knowledge gaps route automatically into a chosen Slack channel.
+
+## Before you begin
+
+- Make sure your subscription plan includes **Slack**.
+- Have workspace permissions to install a Slack App.
+
+## Option A: 1-Click Connect with Slack *(when Slack OAuth is configured)*
+
+1. Open your agent in Sloty and navigate to the **Integrations** tab.
+2. On the **Slack** card, click **Connect with Slack**.
+3. Authorize the requested bot scopes (`app_mentions:read`, `chat:write`, `im:history`, `im:read`, `channels:history`) and choose your workspace.
+4. You are redirected back to Sloty with your Slack workspace connected.
+
+## Option B: Connect with your own Slack App Token (`xoxb-...`)
+
+If you prefer a dedicated branded Slack app under your own company name (or are running in a self-hosted environment):
+
+1. Go to [api.slack.com/apps](https://api.slack.com/apps) and click **Create New App → From scratch**.
+2. Under **OAuth & Permissions → Bot Token Scopes**, add:
+   - `app_mentions:read`
+   - `chat:write`
+   - `im:history`
+   - `im:read`
+   - `channels:history` *(if you want replies in public channels)*
+3. Click **Install to Workspace** and copy the **Bot User OAuth Token** (`xoxb-...`).
+4. Under **Basic Information → App Credentials**, copy the **Signing Secret**.
+5. In Sloty (**Integrations → Slack**), paste the **Bot Token** and **Signing Secret** and click **Connect Slack Workspace**.
+6. Copy the generated **Slack Events Request URL** shown in Sloty, then in Slack open **Event Subscriptions**:
+   - Toggle **Enable Events** ON and paste the Request URL (Slack verifies `url_verification` automatically).
+   - Under **Subscribe to bot events**, add `app_mention` and `message.im`, then click **Save Changes**.
+
+## Step 3: Route Lead & Gap Alerts to a Slack Channel
+
+1. Invite your Slack bot to your alerts channel (for example, type `/invite @YourAgent` inside `#sales-leads`).
+2. In Sloty's Slack connection settings, enter the Channel ID or `#sales-leads` under **Alert Channel** and enable **Lead & Flag Alerts**.
+
+## Troubleshooting
+
+- **Slack retries or says `dispatch_failed`:** Ensure your Slack Events URL points to the live HTTPS backend (`/api/v1/channels/slack/events` or connection-specific URL).
+- **Bot does not reply in a channel:** Invite the bot into that channel first (`/invite @BotName`) and mention it (`@BotName your question`).'''
+        },
+        {
+            'title': 'Connect WhatsApp Business',
+            'slug': 'connect-whatsapp-business',
+            'summary': 'Overview and preparation steps for connecting official WhatsApp Business Cloud API numbers.',
+            'position': 2,
+            'content': '''Connect an official **WhatsApp Business** phone number via the **Meta Cloud API** so customers can chat with your Sloty agent directly on WhatsApp—complete with 24/7 grounded answers, interactive quick buttons, and human takeover.
+
+> **Availability:** WhatsApp Business integration is prepared per plan in **Plans** and rolls out directly after Telegram and Slack. Administrators can toggle WhatsApp eligibility per subscription tier today.
+
+## Before you begin
+
+- Confirm your subscription plan includes **WhatsApp Business**.
+- Have a **Meta Business Portfolio** (business.facebook.com) and a phone number not currently registered to the regular WhatsApp mobile app (or ready to migrate to Cloud API).
+
+## Step 1: Prepare your Meta App & WhatsApp Number
+
+1. Open [developers.facebook.com](https://developers.facebook.com) and create a **Business** app with the **WhatsApp** product added.
+2. Add or verify your business phone number inside **WhatsApp → API Setup** (keep your **Phone Number ID** and **WhatsApp Business Account ID** handy).
+3. Create a **System User** in Meta Business Settings with `whatsapp_business_messaging` and `whatsapp_business_management` permissions and generate a permanent access token.
+
+## Step 2: Configure the Sloty Webhook *(Rollout Phase 2B)*
+
+1. Open your agent in Sloty → **Integrations → WhatsApp Business**.
+2. Enter your **Phone Number ID**, **WABA ID**, **Permanent Token**, and **App Secret**.
+3. Copy Sloty's **Callback URL** and **Verify Token** into Meta **WhatsApp → Configuration → Webhook**, and subscribe to the `messages` field.
+
+## Best Practices & Meta Policy Rules
+
+- **Free 24-Hour Window:** Customer-initiated messages are free inbound, and each business phone number receives Meta's monthly Service message allowance for replies inside the 24-hour window.
+- **Outside 24 Hours:** Proactive follow-ups (order updates or cart recovery) require a Meta-approved Template Message.
+- **Human Takeover:** Use **Conversations → Take over chat** inside Sloty to pause AI replies when an agent speaks directly with the customer.'''
+        },
+    ],
+}
+
+DEFAULT_DOCUMENTATION.insert(6, INTEGRATIONS_DOCUMENTATION)

@@ -114,8 +114,30 @@ class Conversation(Base):
     visitor_id = Column(String, nullable=False)
     user_id = Column(String, nullable=True, index=True)
     user_name = Column(String, nullable=True)
+    channel = Column(String, nullable=False, default='web')
+    external_thread_id = Column(String, nullable=True, index=True)
+    handoff_active = Column(Integer, nullable=False, default=0)
     workflow_state = Column(JSON, default=dict)
     created_at = Column(String, default=now)
+
+
+class ChannelConnection(Base):
+    __tablename__ = 'channel_connections'
+    __table_args__ = (Index('ix_channel_conn_lookup', 'channel', 'external_account_id'),)
+    id = Column(String, primary_key=True, default=uid)
+    bot_id = Column(String, ForeignKey('bots.id'), nullable=False, index=True)
+    user_id = Column(String, ForeignKey('users.id'), nullable=False, index=True)
+    channel = Column(String, nullable=False, index=True)
+    status = Column(String, nullable=False, default='connected')
+    external_account_id = Column(String, nullable=False, default='')
+    display_name = Column(String, nullable=False, default='')
+    encrypted_credentials = Column(Text, nullable=False, default='')
+    webhook_secret = Column(String, nullable=False, default='')
+    config = Column(JSON, default=dict)
+    last_error = Column(Text, nullable=True)
+    last_event_at = Column(String, nullable=True)
+    created_at = Column(String, default=now, nullable=False)
+    updated_at = Column(String, default=now, nullable=False)
 
 class Message(Base):
     __tablename__ = 'messages'

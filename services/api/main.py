@@ -17,7 +17,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DBSession
 from .config import WEB_ORIGIN, PUBLIC_WEB_URL, PRODUCTION
-from .database import Base, engine, Session, get_db, User, LoginSession, Bot, AgentVersion, Document, Chunk, Conversation, Message, Flag, EvalRun, ApiKey, Workflow, WorkflowApiLog, BotActivityLog, AppSetting, TokenUsage, SupportTicket, SupportTicketMessage, Payment, BillingAttempt, AdminAudit, SandboxAgent, now
+from .database import Base, engine, Session, get_db, User, LoginSession, Bot, AgentVersion, Document, Chunk, Conversation, ChannelConnection, Message, Flag, EvalRun, ApiKey, Workflow, WorkflowApiLog, BotActivityLog, AppSetting, TokenUsage, SupportTicket, SupportTicketMessage, Payment, BillingAttempt, AdminAudit, SandboxAgent, now
 from .chat_templates import get_templates, resolve_agent_theme, normalize_customization
 from .chat_runtime import agent_identity_answer, create_chat_stream_response
 from .security import client_ip, current_user, owned_bot, password_hash, verify_password, digest, rate_limit
@@ -68,8 +68,10 @@ from .sandbox import router as sandbox_router
 app.include_router(sandbox_router)
 from .personas import router as personas_router, normalize_persona_config
 app.include_router(personas_router)
+from .channels import router as channels_router
+app.include_router(channels_router)
 from .payment_settings import get_payment_provider, payment_provider_status
-from .plan_catalog import get_plan_limits, get_plan_catalog, get_plan
+from .plan_catalog import INTEGRATION_CATALOG, get_plan_limits, get_plan_catalog, get_plan, user_allowed_integrations
 ADMIN_WEB_ORIGIN = os.getenv('ADMIN_WEB_ORIGIN', 'http://localhost:3001')
 TRUSTED_WEB_ORIGINS = [WEB_ORIGIN, ADMIN_WEB_ORIGIN]
 app.add_middleware(CORSMiddleware, allow_origins=TRUSTED_WEB_ORIGINS, allow_credentials=True, allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], allow_headers=['Content-Type', 'Authorization', 'X-AgentForge-Client', 'X-Sandbox-Token'])
@@ -80,8 +82,9 @@ async def security_headers(request, call_next):
         headers = {'Access-Control-Allow-Origin': request.headers.get('origin') if request.headers.get('origin') == WEB_ORIGIN else '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type'}
         if request.headers.get('origin') == WEB_ORIGIN: headers['Access-Control-Allow-Credentials'] = 'true'
         return Response(headers=headers)
-    # Cookie-authenticated mutations require the trusted origin; API keys use explicit credentials.
-    if request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and request.cookies.get('agentforge_session') and not request.url.path.startswith('/api/v1/chat/'):
+    # Cookie-authenticated mutations require the trusted origin; API keys and signed webhooks use explicit credentials.
+    is_webhook = request.url.path.startswith('/api/v1/chat/') or request.url.path.startswith('/api/v1/channels/telegram/') or request.url.path.startswith('/api/v1/channels/slack/') or request.url.path.startswith('/api/v1/webhooks/')
+    if request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and request.cookies.get('agentforge_session') and not is_webhook:
         if request.headers.get('origin') not in (None, *TRUSTED_WEB_ORIGINS):
             return Response('Untrusted request origin', status_code=403)
         if request.headers.get('X-AgentForge-Client') != 'dashboard' and not request.headers.get('authorization', '').startswith('Bearer '):
@@ -326,7 +329,7 @@ def _delete_bots_data(db: DBSession, bots: list[Bot], delete_token_usage: bool =
             db.query(TokenUsage).filter(TokenUsage.message_id.in_(msg_ids)).delete(synchronize_session=False)
         else:
             db.query(TokenUsage).filter(TokenUsage.message_id.in_(msg_ids)).update({TokenUsage.message_id: None}, synchronize_session=False)
-    for model in (SandboxAgent, Message, WorkflowApiLog, BotActivityLog, Flag, EvalRun, Chunk, Document, Conversation, AgentVersion, Workflow):
+    for model in (ChannelConnection, SandboxAgent, Message, WorkflowApiLog, BotActivityLog, Flag, EvalRun, Chunk, Document, Conversation, AgentVersion, Workflow):
         db.query(model).filter(model.bot_id.in_(bot_ids)).delete(synchronize_session=False)
     db.query(Bot).filter(Bot.id.in_(bot_ids)).delete(synchronize_session=False)
 
@@ -858,7 +861,7 @@ def conversations(bot_id: str, page: int = 1, db: DBSession = Depends(get_db), u
     owned_bot(db, bot_id, user)
     query = db.query(Conversation).filter_by(bot_id=bot_id)
     items = query.order_by(Conversation.created_at.desc()).offset((max(page, 1)-1)*20).limit(20).all()
-    return {'total': query.count(), 'items': [{'id': c.id, 'visitor_id': c.visitor_id, 'user_id': c.user_id, 'user_name': c.user_name, 'created_at': c.created_at, 'messages': [{key: getattr(m, key) for key in ('id', 'role', 'content', 'citations', 'trace', 'confidence', 'tokens', 'cost_cents', 'latency_ms', 'created_at')} for m in db.query(Message).filter_by(conversation_id=c.id).order_by(Message.created_at).all()]} for c in items]}
+    return {'total': query.count(), 'items': [{'id': c.id, 'visitor_id': c.visitor_id, 'user_id': c.user_id, 'user_name': c.user_name, 'channel': c.channel or 'web', 'handoff_active': bool(c.handoff_active), 'created_at': c.created_at, 'messages': [{key: getattr(m, key) for key in ('id', 'role', 'content', 'citations', 'trace', 'confidence', 'tokens', 'cost_cents', 'latency_ms', 'created_at')} for m in db.query(Message).filter_by(conversation_id=c.id).order_by(Message.created_at).all()]} for c in items]}
 
 @app.get('/api/v1/bots/{bot_id}/visitors')
 def visitors(bot_id: str, page: int = 1, db: DBSession = Depends(get_db), user=Depends(current_user)):
@@ -868,11 +871,13 @@ def visitors(bot_id: str, page: int = 1, db: DBSession = Depends(get_db), user=D
     for conversation in rows:
         key = 'user:' + conversation.user_id if conversation.user_id else 'visitor:' + conversation.visitor_id
         last_activity = db.query(Message).filter_by(conversation_id=conversation.id).order_by(Message.created_at.desc()).first()
-        group = groups.setdefault(key, {'key': key, 'user_id': conversation.user_id, 'user_name': conversation.user_name, 'visitor_id': conversation.visitor_id, 'conversation_count': 0, 'last_seen': last_activity.created_at if last_activity else conversation.created_at, 'last_message': ''})
+        group = groups.setdefault(key, {'key': key, 'user_id': conversation.user_id, 'user_name': conversation.user_name, 'visitor_id': conversation.visitor_id, 'channel': conversation.channel or 'web', 'handoff_active': bool(conversation.handoff_active), 'conversation_count': 0, 'last_seen': last_activity.created_at if last_activity else conversation.created_at, 'last_message': ''})
         group['conversation_count'] += 1
+        if conversation.handoff_active: group['handoff_active'] = True
         if conversation.user_name and not group['user_name']: group['user_name'] = conversation.user_name
         if last_activity and last_activity.created_at >= group['last_seen']:
             group['last_seen'] = last_activity.created_at
+            group['channel'] = conversation.channel or group.get('channel') or 'web'
             message = db.query(Message).filter_by(conversation_id=conversation.id, role='user').order_by(Message.created_at.desc()).first()
             if message: group['last_message'] = message.content
     all_groups = sorted(groups.values(), key=lambda item: item['last_seen'], reverse=True)
@@ -886,7 +891,7 @@ def visitor_conversations(bot_id: str, visitor_key: str, db: DBSession = Depends
     if not sep or kind not in ('user', 'visitor') or not identity: raise HTTPException(400, 'Invalid visitor key.')
     query = db.query(Conversation).filter_by(bot_id=bot_id, user_id=identity) if kind == 'user' else db.query(Conversation).filter_by(bot_id=bot_id, visitor_id=identity, user_id=None)
     items = query.order_by(Conversation.created_at.desc()).all()
-    return {'items': [{'id': c.id, 'user_id': c.user_id, 'user_name': c.user_name, 'visitor_id': c.visitor_id, 'created_at': c.created_at, 'messages': [{key: getattr(m, key) for key in ('id', 'role', 'content', 'citations', 'trace', 'confidence', 'tokens', 'cost_cents', 'latency_ms', 'created_at')} for m in db.query(Message).filter_by(conversation_id=c.id).order_by(Message.created_at).all()]} for c in items]}
+    return {'items': [{'id': c.id, 'user_id': c.user_id, 'user_name': c.user_name, 'visitor_id': c.visitor_id, 'channel': c.channel or 'web', 'external_thread_id': c.external_thread_id, 'handoff_active': bool(c.handoff_active), 'created_at': c.created_at, 'messages': [{key: getattr(m, key) for key in ('id', 'role', 'content', 'citations', 'trace', 'confidence', 'tokens', 'cost_cents', 'latency_ms', 'created_at')} for m in db.query(Message).filter_by(conversation_id=c.id).order_by(Message.created_at).all()]} for c in items]}
 
 @app.get('/api/v1/bots/{bot_id}/analytics/summary')
 def analytics(bot_id: str, db: DBSession = Depends(get_db), user=Depends(current_user)):
@@ -933,7 +938,7 @@ def usage(db: DBSession = Depends(get_db), user=Depends(current_user)):
     free_eligible = not expired_free
     if expired_free:
         limits = {'bots': 1, 'documents': get_plan_limits(db, 'free')['documents'], 'tokens': 0} if int(user.topup_tokens or 0) > 0 else {'bots': 0, 'documents': 0, 'tokens': 0}
-    return {'plan': user.plan, 'display_plan': user.plan if free_eligible else 'none', 'limits': limits, 'plans': _public_plans(db, selected_provider), 'bots': db.query(Bot).filter_by(user_id=user.id).count(), 'documents': db.query(Document).join(Bot).filter(Bot.user_id == user.id).count(), 'messages': db.query(Message).join(Bot).filter(Bot.user_id == user.id, Message.role == 'user', Message.created_at.startswith(month)).count(), 'billing_configured': payment_provider_status(db)[selected_provider]['configured'], 'has_subscription': user_has_subscription, 'has_pending_subscription': bool(user.razorpay_subscription_id or user.subscription_id), 'payment_provider': billing_provider, 'checkout_provider': selected_provider, 'subscription_tokens': 0 if expired_free else user.subscription_tokens, 'topup_tokens': user.topup_tokens, 'free_started_at': user.free_started_at}
+    return {'plan': user.plan, 'display_plan': user.plan if free_eligible else 'none', 'limits': limits, 'plans': _public_plans(db, selected_provider), 'allowed_integrations': user_allowed_integrations(db, user, free_expired=expired_free), 'integration_catalog': INTEGRATION_CATALOG, 'bots': db.query(Bot).filter_by(user_id=user.id).count(), 'documents': db.query(Document).join(Bot).filter(Bot.user_id == user.id).count(), 'messages': db.query(Message).join(Bot).filter(Bot.user_id == user.id, Message.role == 'user', Message.created_at.startswith(month)).count(), 'billing_configured': payment_provider_status(db)[selected_provider]['configured'], 'has_subscription': user_has_subscription, 'has_pending_subscription': bool(user.razorpay_subscription_id or user.subscription_id), 'payment_provider': billing_provider, 'checkout_provider': selected_provider, 'subscription_tokens': 0 if expired_free else user.subscription_tokens, 'topup_tokens': user.topup_tokens, 'free_started_at': user.free_started_at}
 
 @app.get('/api/v1/account/token-usage')
 def token_usage(db: DBSession = Depends(get_db), user=Depends(current_user)):

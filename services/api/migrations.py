@@ -57,7 +57,14 @@ def _run_migrations():
             connection.execute(text('ALTER TABLE conversations ADD COLUMN user_id VARCHAR'))
         if 'user_name' not in conversation_columns:
             connection.execute(text('ALTER TABLE conversations ADD COLUMN user_name VARCHAR'))
+        if 'channel' not in conversation_columns:
+            connection.execute(text("ALTER TABLE conversations ADD COLUMN channel VARCHAR NOT NULL DEFAULT 'web'"))
+        if 'external_thread_id' not in conversation_columns:
+            connection.execute(text('ALTER TABLE conversations ADD COLUMN external_thread_id VARCHAR'))
+        if 'handoff_active' not in conversation_columns:
+            connection.execute(text('ALTER TABLE conversations ADD COLUMN handoff_active INTEGER NOT NULL DEFAULT 0'))
         connection.execute(text('CREATE INDEX IF NOT EXISTS ix_conversations_user_id ON conversations (user_id)'))
+        connection.execute(text('CREATE INDEX IF NOT EXISTS ix_conversations_external_thread_id ON conversations (external_thread_id)'))
         bot_columns={c['name'] for c in inspect(connection).get_columns('bots')}
         if 'published_config' not in bot_columns:
             connection.execute(text('ALTER TABLE bots ADD COLUMN published_config JSON'))
@@ -92,6 +99,30 @@ def _run_migrations():
                 for page in section['pages']:
                     db.add(DocumentationPage(category_id=category.id, title=page['title'], slug=page['slug'], summary=page['summary'], content=page['content'], status='published', position=page['position']))
             db.add(AppSetting(key='documentation_seed_v1', value='seeded', updated_at=now()))
+        if not db.get(AppSetting, 'documentation_integrations_seed_v1'):
+            from .documentation_content import INTEGRATIONS_DOCUMENTATION
+            category = db.query(DocumentationCategory).filter_by(slug=INTEGRATIONS_DOCUMENTATION['slug']).first()
+            if not category:
+                category = DocumentationCategory(
+                    title=INTEGRATIONS_DOCUMENTATION['title'],
+                    slug=INTEGRATIONS_DOCUMENTATION['slug'],
+                    description=INTEGRATIONS_DOCUMENTATION['description'],
+                    position=INTEGRATIONS_DOCUMENTATION['position'],
+                )
+                db.add(category)
+                db.flush()
+            for page in INTEGRATIONS_DOCUMENTATION['pages']:
+                if not db.query(DocumentationPage).filter_by(slug=page['slug']).first():
+                    db.add(DocumentationPage(
+                        category_id=category.id,
+                        title=page['title'],
+                        slug=page['slug'],
+                        summary=page['summary'],
+                        content=page['content'],
+                        status='published',
+                        position=page['position'],
+                    ))
+            db.add(AppSetting(key='documentation_integrations_seed_v1', value='seeded', updated_at=now()))
         for bot in db.query(Bot).all():
             widget = dict(bot.widget_config or {})
             for key, value in {'color':'#d6ff63','position':'right','greeting':'Hi! What can I help you find?','logo':'','launcher_icon':'sparkle'}.items(): widget.setdefault(key,value)

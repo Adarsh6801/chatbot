@@ -16,3 +16,12 @@
 .sandbox-detail-section h3{font-size:12px;margin-bottom:8px;color:#253047}
 .sandbox-detail-meta{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:10px;color:#525d70;margin-bottom:10px}
 .sandbox-content-pre{max-height:240px;overflow:auto;padding:12px;border-radius:8px;border:1px solid #e4e7ee;background:#fff;font:11px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;color:#2c3648;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.plan-integrations-block{margin-top:16px}
+.plan-integrations-block h3,.provider-plan-form h3{font-size:12px;margin:14px 0 10px;color:#253047}
+.plan-integrations-grid{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+.plan-integration-chip{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid #dfe3e9;border-radius:9px;background:#fafbfc;font-size:12px;font-weight:600;color:#475267;cursor:pointer;transition:.15s ease}
+.plan-integration-chip input{accent-color:var(--orange);width:15px;height:15px;margin:0}
+.plan-integration-chip.active{border-color:#e5b27f;background:#fff5eb;color:#172033}
+.plan-table-integrations{display:flex;flex-wrap:wrap;gap:6px;min-width:210px}
+.plan-table-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border:1px solid #e1e5ec;border-radius:999px;background:#fff;font-size:11px;font-weight:600;color:#6c7689;opacity:.68;transition:.15s ease}
+.plan-table-chip.active{opacity:1;border-color:#15856840;background:#eefaf6;color:#0f5c48}

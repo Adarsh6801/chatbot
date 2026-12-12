@@ -28,7 +28,7 @@ from .site_pages import ensure_site_pages_seeded, serialize_faq, serialize_site_
 from .payment_settings import get_payment_provider, payment_provider_status
 from .security import current_user
 from .providers import store_site_logo, read_site_logo
-from .plan_catalog import get_plan_catalog
+from .plan_catalog import INTEGRATION_CATALOG, get_plan_catalog, normalize_plan_integrations
 from .chat_templates import get_templates, write_templates, normalize_theme, template_data
 
 router = APIRouter(prefix="/api/v1/admin", tags=["platform administration"])
@@ -134,6 +134,7 @@ class PlanCatalogEntry(BaseModel):
     bots: int = Field(ge=0, le=100000)
     documents: int = Field(ge=0, le=1000000)
     tokens: int = Field(ge=0, le=100000000000)
+    integrations: list[str] | None = None
     stripe_price_id: str = Field(default='', max_length=200)
     stripe_product_id: str = Field(default='', max_length=200)
     stripe_interval: Literal['month','year'] = 'month'
@@ -155,6 +156,10 @@ class FreePlanUpdate(BaseModel):
     bots: int = Field(ge=0, le=100000)
     documents: int = Field(ge=0, le=1000000)
     tokens: int = Field(ge=0, le=100000000000)
+    integrations: list[str] | None = None
+
+class PlanIntegrationsUpdate(BaseModel):
+    integrations: list[str]
 
 class ProviderPlanCreate(BaseModel):
     slug: str = Field(pattern=r'^[a-z][a-z0-9_-]{1,39}$')
@@ -166,6 +171,7 @@ class ProviderPlanCreate(BaseModel):
     bots: int = Field(ge=0, le=100000)
     documents: int = Field(ge=0, le=1000000)
     tokens: int = Field(gt=0, le=100000000000)
+    integrations: list[str] | None = None
 
 
 class SiteSettingsUpdate(BaseModel):
@@ -470,7 +476,7 @@ def topups(db: Session = Depends(get_db), _admin: User = Depends(require_admin))
 
 @router.get('/plans')
 def admin_plans(db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
-    return {'plans': get_plan_catalog(db)}
+    return {'plans': get_plan_catalog(db), 'integration_catalog': INTEGRATION_CATALOG}
 
 @router.get('/chat-templates')
 def list_chat_templates(db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
@@ -513,19 +519,24 @@ def delete_chat_template(template_id: str, db: Session = Depends(get_db), admin:
 def get_free_plan(db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     plan = next((item for item in get_plan_catalog(db) if item.get('slug') == 'free'), None)
     if not plan: raise HTTPException(404, 'Free plan configuration not found.')
-    return {'plan': plan}
+    return {'plan': plan, 'integration_catalog': INTEGRATION_CATALOG}
 
 @router.put('/plans/free')
 def update_free_plan(body: FreePlanUpdate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
     plans = get_plan_catalog(db)
     plan = next((item for item in plans if item.get('slug') == 'free'), None)
     if not plan: raise HTTPException(404, 'Free plan configuration not found.')
-    before = {key: plan.get(key) for key in ('name', 'active', 'bots', 'documents', 'tokens')}
-    plan.update(body.model_dump())
+    before = {key: plan.get(key) for key in ('name', 'active', 'bots', 'documents', 'tokens', 'integrations')}
+    updates = body.model_dump()
+    if body.integrations is None:
+        updates['integrations'] = normalize_plan_integrations(plan.get('integrations'), 'free')
+    else:
+        updates['integrations'] = normalize_plan_integrations(body.integrations, 'free')
+    plan.update(updates)
     _write_plan_catalog(db, plans)
-    write_audit(db, admin, 'plan.free_updated', 'plan', 'free', {'before': before, 'after': body.model_dump()})
+    write_audit(db, admin, 'plan.free_updated', 'plan', 'free', {'before': before, 'after': updates})
     db.commit()
-    return {'plan': plan}
+    return {'plan': plan, 'integration_catalog': INTEGRATION_CATALOG}
 
 def _write_plan_catalog(db, plans):
     setting = db.get(AppSetting, 'plan_catalog')
@@ -537,7 +548,21 @@ def _write_plan_catalog(db, plans):
 def list_provider_plans(provider: str, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     if provider not in ('stripe','razorpay'): raise HTTPException(404, 'Payment provider not found.')
     id_key='stripe_price_id' if provider=='stripe' else 'razorpay_plan_id'
-    return {'provider':provider,'plans':[p for p in get_plan_catalog(db) if p.get(id_key)]}
+    return {'provider':provider,'plans':[p for p in get_plan_catalog(db) if p.get(id_key)],'integration_catalog':INTEGRATION_CATALOG}
+
+@router.patch('/plans/{slug}/integrations')
+def update_plan_integrations(slug: str, body: PlanIntegrationsUpdate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    plans = get_plan_catalog(db)
+    plan = next((p for p in plans if p.get('slug') == slug), None)
+    if not plan:
+        raise HTTPException(404, 'Plan not found.')
+    before = normalize_plan_integrations(plan.get('integrations'), slug)
+    after = normalize_plan_integrations(body.integrations, slug)
+    plan['integrations'] = after
+    _write_plan_catalog(db, plans)
+    write_audit(db, admin, 'plan.integrations_updated', 'plan', slug, {'before': before, 'after': after})
+    db.commit()
+    return {'plan': plan, 'integration_catalog': INTEGRATION_CATALOG}
 
 @router.post('/plans/provider/{provider}', status_code=201)
 def create_provider_plan(provider: str, body: ProviderPlanCreate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
@@ -545,13 +570,14 @@ def create_provider_plan(provider: str, body: ProviderPlanCreate, db: Session = 
     if body.slug == 'free': raise HTTPException(422, 'The Free plan does not use recurring checkout.')
     plans=get_plan_catalog(db)
     plan=next((p for p in plans if p['slug']==body.slug),None)
+    integrations = normalize_plan_integrations(body.integrations if body.integrations is not None else (plan.get('integrations') if plan else None), body.slug)
     if plan is None:
-        plan={'slug':body.slug,'name':body.name,'active':True,'bots':body.bots,'documents':body.documents,'tokens':body.tokens,
+        plan={'slug':body.slug,'name':body.name,'active':True,'bots':body.bots,'documents':body.documents,'tokens':body.tokens,'integrations':integrations,
               'stripe_price_id':'','stripe_product_id':'','stripe_interval':'month','stripe_interval_count':1,'stripe_amount':None,'stripe_currency':'USD',
               'razorpay_plan_id':'','razorpay_interval':'month','razorpay_interval_count':1,'razorpay_amount':None,'razorpay_currency':'INR'}
         plans.append(plan)
     else:
-        plan.update({'name':body.name,'active':True,'bots':body.bots,'documents':body.documents,'tokens':body.tokens})
+        plan.update({'name':body.name,'active':True,'bots':body.bots,'documents':body.documents,'tokens':body.tokens,'integrations':integrations})
     currency=body.currency.upper()
     previous_provider_id=plan.get('stripe_price_id' if provider=='stripe' else 'razorpay_plan_id')
     try:
@@ -613,7 +639,13 @@ def remove_provider_plan(provider: str, slug: str, db: Session = Depends(get_db)
 
 @router.put('/plans')
 def save_plans(body: PlanCatalogUpdate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
-    plans = [item.model_dump() for item in body.plans]
+    existing_rows = {p['slug']: p for p in get_plan_catalog(db)}
+    plans = []
+    for item in body.plans:
+        entry = item.model_dump()
+        prev = existing_rows.get(entry['slug'], {})
+        entry['integrations'] = normalize_plan_integrations(entry.get('integrations') if entry.get('integrations') is not None else prev.get('integrations'), entry['slug'])
+        plans.append(entry)
     slugs = [item['slug'] for item in plans]
     if len(slugs) != len(set(slugs)): raise HTTPException(422, 'Plan identifiers must be unique.')
     if 'free' not in slugs: raise HTTPException(422, 'The Free plan cannot be removed.')

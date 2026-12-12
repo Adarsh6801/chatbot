@@ -58,6 +58,8 @@ import { AgentLaunchChecklist, LeadInboxPanel, PersonaFeaturesPanel, QrPosterPan
 import "@/components/workspace-polish.css";
 import "@/components/support.css";
 import "@/components/agent-widget-preview.css";
+import ChannelsPanel from "@/components/ChannelsPanel";
+import { IntegrationLogo, INTEGRATION_META } from "@/components/IntegrationLogos";
 
 type User = UserProfile;
 type Section =
@@ -77,12 +79,13 @@ const tabs = [
   "Logs",
   "Improve",
   "Deploy",
+  "Integrations",
   "Settings",
 ];
 const tabSlugs: Record<string, string> = {
   Workflow: "workflow", Knowledge: "knowledge", Playground: "playground",
   Analytics: "analytics", Conversations: "conversations", Logs: "logs", Improve: "improve",
-  Deploy: "deploy", Settings: "settings",
+  Deploy: "deploy", Integrations: "integrations", Settings: "settings",
 };
 const slugTabs = Object.fromEntries(Object.entries(tabSlugs).map(([tab, slug]) => [slug, tab]));
 const agentPageCache = new Map<string, any>();
@@ -597,6 +600,7 @@ export default function Dashboard({ onAuthenticationChange }: { onAuthentication
                 action={action}
                 busy={busy}
                 notify={setToast}
+                onUpgrade={() => navigateSection("billing")}
               />
             </>
           ) : section === "agents" ? (
@@ -952,6 +956,7 @@ function AgentDetail({
   action,
   busy,
   notify,
+  onUpgrade,
 }: {
   bot: Bot;
   tab: string;
@@ -959,6 +964,7 @@ function AgentDetail({
   action: (fn: () => Promise<any>, success?: string) => Promise<void>;
   busy: boolean;
   notify: (s: string) => void;
+  onUpgrade: () => void;
 }) {
   const { confirm: confirmDialog } = useDialogs();
   const router = useRouter();
@@ -966,6 +972,8 @@ function AgentDetail({
   const [selectedVisitor, setSelectedVisitor] = useState<any>(null);
   const [visitorConversations, setVisitorConversations] = useState<any[] | null>(null);
   const [visitorLoading, setVisitorLoading] = useState(false);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replyBusyId, setReplyBusyId] = useState("");
   const [logoRef, setLogoRef] = useState(bot.widget_config.logo || "");
   const [logoPreview, setLogoPreview] = useState(() => widgetLogoUrl(bot.id, bot.widget_config.logo));
   const [cropLogoFile, setCropLogoFile] = useState<File | null>(null);
@@ -1115,6 +1123,7 @@ function AgentDetail({
   }
   if (loadError) return <div className="error">{loadError}</div>;
   if (tab === "Workflow") return <WorkflowStudio bot={bot} notify={notify} />;
+  if (tab === "Integrations") return <ChannelsPanel bot={bot} notify={notify} onUpgrade={onUpgrade} />;
   if (tab === "Logs") return <AgentLogs bot={bot} />;
   if (tab === "Playground")
     return (
@@ -1414,17 +1423,114 @@ function AgentDetail({
               <span>{selectedVisitor.conversation_count} conversations</span>
             </div>
             {visitorLoading ? <p className="visitor-loading">Loading conversations…</p> : visitorConversations?.length ? visitorConversations.map((c: any) => (
-              <details className="conversation" key={c.id}>
-                <summary><MessageSquare size={17}/><div><strong>{c.messages.find((m: any) => m.role === "user")?.content || "Conversation"}</strong><span>{new Date(c.created_at).toLocaleString()} · {c.messages.length} messages</span></div><ChevronRight size={17}/></summary>
-                <div className="conversation-messages">{c.messages.map((m: any) => <div key={m.id} className={"message " + m.role}><small>{m.role === "user" ? (c.user_name || "Visitor") : bot.name}</small><div className="message-body">{m.content}</div>{m.role === "assistant" && <details className="trace"><summary>Inspect trace · {m.latency_ms} ms · {m.tokens} tokens</summary><pre>{JSON.stringify({confidence:m.confidence,citations:m.citations,trace:m.trace,cost_cents:m.cost_cents},null,2)}</pre></details>}</div>)}</div>
+              <details className="conversation" key={c.id} open={visitorConversations.length === 1}>
+                <summary>
+                  <MessageSquare size={17}/>
+                  <div>
+                    <strong>{c.messages.find((m: any) => m.role === "user")?.content || "Conversation"}</strong>
+                    <span>
+                      <span className="channel-pill">
+                        {c.channel && c.channel !== "web" && <IntegrationLogo id={c.channel} size={13} />}
+                        {c.channel || "web"}
+                      </span>{" "}
+                      · {new Date(c.created_at).toLocaleString()} · {c.messages.length} messages
+                      {c.handoff_active ? " · Human takeover active" : ""}
+                    </span>
+                  </div>
+                  <ChevronRight size={17}/>
+                </summary>
+                <div className="conversation-messages">
+                  <div className="handoff-bar">
+                    <span className="subtle">
+                      {c.handoff_active
+                        ? "AI auto-reply is paused on this thread. Replies below go directly to the customer."
+                        : "AI auto-reply is active. Take over anytime to pause AI and reply manually."}
+                    </span>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={replyBusyId === c.id}
+                      onClick={() =>
+                        void (async () => {
+                          setReplyBusyId(c.id);
+                          try {
+                            const res = await api<any>(`${base}/conversations/${c.id}/handoff`, {
+                              method: "PATCH",
+                              body: JSON.stringify({ active: !c.handoff_active }),
+                            });
+                            setVisitorConversations((prev) =>
+                              prev ? prev.map((row) => (row.id === c.id ? { ...row, handoff_active: Boolean(res.handoff_active) } : row)) : prev,
+                            );
+                            notify(res.handoff_active ? "Human takeover enabled." : "AI auto-reply resumed.");
+                          } catch (err) {
+                            notify((err as Error).message);
+                          } finally {
+                            setReplyBusyId("");
+                          }
+                        })()
+                      }
+                    >
+                      {c.handoff_active ? "Resume AI auto-reply" : "Take over chat"}
+                    </button>
+                  </div>
+                  {c.messages.map((m: any) => <div key={m.id} className={"message " + m.role}><small>{m.role === "user" ? (c.user_name || "Visitor") : (m.trace?.handoff ? "Team reply" : bot.name)}</small><div className="message-body">{m.content}</div>{m.role === "assistant" && !m.trace?.handoff && <details className="trace"><summary>Inspect trace · {m.latency_ms} ms · {m.tokens} tokens</summary><pre>{JSON.stringify({confidence:m.confidence,citations:m.citations,trace:m.trace,cost_cents:m.cost_cents},null,2)}</pre></details>}</div>)}
+                  <form
+                    className="handoff-reply-form"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const text = (replyDrafts[c.id] || "").trim();
+                      if (!text) return;
+                      void (async () => {
+                        setReplyBusyId(c.id);
+                        try {
+                          const res = await api<any>(`${base}/conversations/${c.id}/reply`, {
+                            method: "POST",
+                            body: JSON.stringify({ message: text }),
+                          });
+                          setReplyDrafts((prev) => ({ ...prev, [c.id]: "" }));
+                          await openVisitor(selectedVisitor);
+                          notify(
+                            c.channel && c.channel !== "web"
+                              ? res.delivered
+                                ? `Reply delivered to ${c.channel}.`
+                                : `Saved reply (${res.delivery_error || "channel delivery pending"}).`
+                              : "Reply recorded.",
+                          );
+                        } catch (err) {
+                          notify((err as Error).message);
+                        } finally {
+                          setReplyBusyId("");
+                        }
+                      })();
+                    }}
+                  >
+                    <input
+                      placeholder={c.channel && c.channel !== "web" ? `Send human reply to ${c.channel}…` : "Send a team reply…"}
+                      value={replyDrafts[c.id] || ""}
+                      onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                    />
+                    <button type="submit" className="primary" disabled={replyBusyId === c.id || !(replyDrafts[c.id] || "").trim()}>
+                      Send reply
+                    </button>
+                  </form>
+                </div>
               </details>
             )) : <Empty title="No conversations yet" text="Conversations from this user will appear here."/>}
           </>
         ) : data.items.length ? (
           data.items.map((c: any) => (
             <button className="visitor-list-row" key={c.key} onClick={() => openVisitor(c)}>
-              <span className="visitor-avatar"><UserRound size={17}/></span>
-              <span className="visitor-list-copy"><strong>{c.user_name || (c.user_id ? "User" : "Anonymous visitor")}</strong><small>{c.user_id ? `User ID: ${c.user_id}` : `Visitor ID: ${c.visitor_id}`}</small><small>Last active {new Date(c.last_seen).toLocaleString()} · {c.last_message || "No messages yet"}</small></span>
+              <span className="visitor-avatar">
+                {c.channel && c.channel !== "web" ? <IntegrationLogo id={c.channel} size={18} /> : <UserRound size={17}/>}
+              </span>
+              <span className="visitor-list-copy">
+                <strong>
+                  {c.user_name || (c.user_id ? "User" : "Anonymous visitor")}{" "}
+                  <span className="channel-pill">{c.channel || "web"}</span>
+                </strong>
+                <small>{c.user_id ? `User ID: ${c.user_id}` : `Visitor ID: ${c.visitor_id}`}</small>
+                <small>Last active {new Date(c.last_seen).toLocaleString()} · {c.last_message || "No messages yet"}</small>
+              </span>
               <span className="visitor-count">{c.conversation_count} {c.conversation_count === 1 ? "conversation" : "conversations"}</span><ChevronRight size={17}/>
             </button>
           ))
@@ -2079,6 +2185,21 @@ function Billing({
               <li>
                 <Check size={15} />
                 Citations, analytics & embed widget
+              </li>
+              <li>
+                <Check size={15} />
+                {Array.isArray(p.integrations) && p.integrations.length ? (
+                  <div className="plan-integrations-preview">
+                    {p.integrations.map((appId: string) => (
+                      <span className="plan-app-pill" key={appId}>
+                        <IntegrationLogo id={appId} size={14} />
+                        {INTEGRATION_META[appId as keyof typeof INTEGRATION_META]?.name || appId}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  "Web widget & shareable link (no app channels)"
+                )}
               </li>
             </ul>
             <button
