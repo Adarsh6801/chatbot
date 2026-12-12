@@ -66,6 +66,7 @@ services:
       WEB_ORIGIN: https://${WEB_DOMAIN}
       ADMIN_WEB_ORIGIN: https://${ADMIN_DOMAIN}
       PUBLIC_WEB_URL: https://${WEB_DOMAIN}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-https://${WEB_DOMAIN}}
       ADMIN_USER_ID: ${ADMIN_USER_ID:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
@@ -107,6 +108,10 @@ services:
       SLACK_SUPPORT_CHANNEL: ${SLACK_SUPPORT_CHANNEL:-#sloty-support}
       SLACK_EVENTS_CHANNEL: ${SLACK_EVENTS_CHANNEL:-#sloty-events}
       SLACK_DEPLOY_CHANNEL: ${SLACK_DEPLOY_CHANNEL:-#sloty-deploy}
+      SLACK_CLIENT_ID: ${SLACK_CLIENT_ID:-}
+      SLACK_CLIENT_SECRET: ${SLACK_CLIENT_SECRET:-}
+      SLACK_SIGNING_SECRET: ${SLACK_SIGNING_SECRET:-}
+      SLACK_REDIRECT_URI: ${SLACK_REDIRECT_URI:-}
     volumes:
       - api_data:/app/data
     depends_on:

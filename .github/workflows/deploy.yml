@@ -20,7 +20,7 @@ jobs:
           cache: pip
           cache-dependency-path: services/api/requirements.txt
       - run: pip install -r services/api/requirements.txt
-      - run: python -m pytest services/api/tests/test_workflow.py services/api/tests/test_slack.py -q
+      - run: python -m pytest services/api/tests/test_workflow.py services/api/tests/test_slack.py services/api/tests/test_channels.py -q
         env:
           DATABASE_URL: "sqlite:///:memory:"
       - uses: actions/setup-node@v4
@@ -99,7 +99,18 @@ jobs:
             git fetch origin "$BRANCH"
             git checkout "$BRANCH"
             git reset --hard "origin/$BRANCH"
-            docker compose -f docker-compose.prod.yml up -d --build --remove-orphans
+            echo "--- Disk usage before Docker cleanup ---"
+            df -h /
+            docker container prune -f || true
+            docker builder prune -af || true
+            docker image prune -af || true
+            echo "--- Disk usage after Docker cleanup ---"
+            df -h /
+            docker compose -f docker-compose.prod.yml build api worker
+            docker compose -f docker-compose.prod.yml build web
+            docker builder prune -f || true
+            docker compose -f docker-compose.prod.yml build admin
+            docker compose -f docker-compose.prod.yml up -d --remove-orphans
             docker compose -f docker-compose.prod.yml exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile || docker compose -f docker-compose.prod.yml restart caddy
             HEALTHY=0
             for i in \$(seq 1 25); do
@@ -115,7 +126,8 @@ jobs:
               docker compose -f docker-compose.prod.yml logs --tail=60 api
               exit 1
             fi
-            docker image prune -f
+            docker builder prune -f || true
+            docker image prune -f || true
           EOF
 
       - name: Notify Slack — Deploy completed
