@@ -10,3 +10,4 @@
 
 .brand-icon img,img.brand-icon{width:auto;max-width:150px;height:38px;object-fit:contain;border-radius:8px;display:block;flex:none;background:transparent}
 img.brand-mode-image,img.brand-icon.brand-mode-image{width:auto;max-width:205px;height:48px;object-fit:contain;border-radius:6px;transform:none}
+.site-brand-skeleton{display:inline-block;width:96px;max-width:100%;height:32px;border-radius:8px;background:rgba(7,33,20,.07);flex:none}
