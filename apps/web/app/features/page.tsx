@@ -25,6 +25,7 @@ import {
   Workflow,
 } from "lucide-react";
 import MarketingActions from "@/components/MarketingActions";
+import { IntegrationLogo } from "@/components/IntegrationLogos";
 import { SiteLogo, SiteName } from "@/components/SiteBranding";
 import FeaturesJumpNav from "./FeaturesJumpNav";
 import "../landing.css";
@@ -50,6 +51,7 @@ type FeatureSection = {
   kicker: string;
   title: string;
   intro: string;
+  apps?: Array<{ id: "whatsapp" | "telegram" | "slack"; name: string }>;
   highlights: string[];
   cards: DetailCard[];
   alt?: boolean;
@@ -239,9 +241,60 @@ const sections: FeatureSection[] = [
     ],
   },
   {
-    id: "control",
-    kicker: "05 · VERSIONS & WORKSPACE CONTROL",
+    id: "channels",
+    kicker: "05 · CONNECTED APPS & CHANNELS",
     alt: true,
+    title: "Connect WhatsApp, Telegram & Slack to every agent",
+    intro:
+      "Meet customers and teammates where they already message. Link official WhatsApp Business numbers, Telegram bots, and Slack workspaces with 2-way AI answers, lead alerts, and instant human takeover.",
+    apps: [
+      { id: "whatsapp", name: "WhatsApp Business" },
+      { id: "telegram", name: "Telegram" },
+      { id: "slack", name: "Slack" },
+    ],
+    highlights: [
+      "Connect WhatsApp Business via Meta Cloud API for 24/7 customer replies & button flows",
+      "Launch a 2-way Telegram bot with @BotFather in minutes for support or storefront Q&A",
+      "Add your agent to Slack via 1-click OAuth or Bot Token for @mentions, DMs & #channel alerts",
+      "Manage Web, WhatsApp, Telegram, and Slack threads in one inbox with 1-click human takeover",
+    ],
+    cards: [
+      {
+        icon: <IntegrationLogo id="whatsapp" size={24} />,
+        title: "WhatsApp Business Cloud API",
+        description:
+          "Verify your Meta Phone Number ID, handle customer messages and interactive buttons automatically, and hand off to your team anytime.",
+        tag: "META CLOUD API",
+      },
+      {
+        icon: <IntegrationLogo id="telegram" size={24} />,
+        title: "Telegram 2-way bots",
+        description:
+          "Paste your @BotFather token to answer customers inside Telegram, send /start greetings, and route lead alerts to a team group.",
+        tag: "@BOTFATHER READY",
+      },
+      {
+        icon: <IntegrationLogo id="slack" size={24} />,
+        title: "Slack workspace & alerts",
+        description:
+          "Reply to @mentions and DMs in-thread, and automatically ping #sales-leads or support channels on new leads and unanswered questions.",
+        tag: "OAUTH & ALERTS",
+      },
+      {
+        icon: <MessageCircle size={18} />,
+        title: "Unified inbox & human takeover",
+        description:
+          "Pause AI auto-replies on any WhatsApp, Telegram, or Slack conversation and reply manually straight from your Sloty dashboard.",
+        tag: "SEAMLESS HANDOFF",
+      },
+    ],
+  },
+  {
+    id: "control",
+    kicker: "06 · VERSIONS & WORKSPACE CONTROL",
+    alt: false,
+    reverse: true,
+    tertiary: true,
     title: "Safe updates, multiple assistants & developer tools when you grow",
     intro:
       "Experiment freely in drafts without touching what visitors see, manage separate assistants for different teams or clients, and connect your own apps when ready.",
@@ -381,6 +434,16 @@ export default function FeaturesPage() {
                 <span className="marketing-kicker features-mono-kicker">{section.kicker}</span>
                 <h2>{section.title}</h2>
                 <p>{section.intro}</p>
+                {section.apps && (
+                  <div className="features-app-pills" aria-label="Supported messaging apps">
+                    {section.apps.map((app) => (
+                      <span className="features-app-pill" key={app.id}>
+                        <IntegrationLogo id={app.id} size={20} />
+                        <span>{app.name}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <ul className="features-checklist">
                   {section.highlights.map((item) => (
                     <li key={item}>
@@ -394,7 +457,9 @@ export default function FeaturesPage() {
                 {section.cards.map((card) => (
                   <article className="features-detail-card" key={card.title}>
                     <div className="features-detail-card-body">
-                      <span className="marketing-feature-icon">{card.icon}</span>
+                      <span className={section.id === "channels" ? "features-app-icon" : "marketing-feature-icon"}>
+                        {card.icon}
+                      </span>
                       <h3>{card.title}</h3>
                       <p>{card.description}</p>
                     </div>

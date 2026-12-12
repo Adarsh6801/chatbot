@@ -7,6 +7,7 @@ const CATEGORIES = [
   { href: "#workflows", label: "Flows & Lead Capture" },
   { href: "#testing", label: "Playground & Insights" },
   { href: "#branding", label: "QR, Cards & Storefront UI" },
+  { href: "#channels", label: "WhatsApp, Telegram & Slack" },
   { href: "#control", label: "Versions & Workspace" },
 ];
 

@@ -338,7 +338,7 @@ If you prefer a dedicated branded Slack app under your own company name (or are 
             'position': 2,
             'content': '''Connect an official **WhatsApp Business** phone number via the **Meta Cloud API** so customers can chat with your Sloty agent directly on WhatsApp—complete with 24/7 grounded answers, interactive quick buttons, and human takeover.
 
-> **Availability:** WhatsApp Business integration is prepared per plan in **Plans** and rolls out directly after Telegram and Slack. Administrators can toggle WhatsApp eligibility per subscription tier today.
+> **Availability:** WhatsApp Business Cloud API is available for plans with **WhatsApp Business** enabled. Administrators can toggle WhatsApp eligibility per subscription tier in **Admin → Plans**.
 
 ## Before you begin
 
@@ -350,12 +350,13 @@ If you prefer a dedicated branded Slack app under your own company name (or are 
 1. Open [developers.facebook.com](https://developers.facebook.com) and create a **Business** app with the **WhatsApp** product added.
 2. Add or verify your business phone number inside **WhatsApp → API Setup** (keep your **Phone Number ID** and **WhatsApp Business Account ID** handy).
 3. Create a **System User** in Meta Business Settings with `whatsapp_business_messaging` and `whatsapp_business_management` permissions and generate a permanent access token.
+4. Under **App Settings → Basic**, copy your **App Secret**.
 
-## Step 2: Configure the Sloty Webhook *(Rollout Phase 2B)*
+## Step 2: Connect & Configure the Meta Webhook
 
 1. Open your agent in Sloty → **Integrations → WhatsApp Business**.
-2. Enter your **Phone Number ID**, **WABA ID**, **Permanent Token**, and **App Secret**.
-3. Copy Sloty's **Callback URL** and **Verify Token** into Meta **WhatsApp → Configuration → Webhook**, and subscribe to the `messages` field.
+2. Enter your **Phone Number ID**, **WABA ID**, **Permanent Token**, and **App Secret**, then click **Connect WhatsApp Business**.
+3. Copy Sloty's **Callback URL** and **Verify Token** into Meta **WhatsApp → Configuration → Webhook**, verify, and subscribe to the `messages` field.
 
 ## Best Practices & Meta Policy Rules
 

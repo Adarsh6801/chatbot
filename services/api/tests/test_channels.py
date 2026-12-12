@@ -376,3 +376,242 @@ def test_slack_connect_signature_and_threaded_reply(owner, bot, monkeypatch):
         assert slack_posts[0]['channel'] == 'C111'
         assert slack_posts[0]['thread_ts'] == '1700000010.2'
         assert '14-day' in slack_posts[0]['text']
+
+
+def test_whatsapp_connect_verify_reply_alerts_and_handoff(owner, bot, monkeypatch):
+    user_id = _enable_admin(owner, monkeypatch)
+    # WhatsApp is blocked on free plan until unlocked.
+    blocked = owner.post(
+        f"/api/v1/bots/{bot['id']}/channels/whatsapp",
+        json={
+            'phone_number_id': '109876543210123',
+            'access_token': 'EAAG-fake-whatsapp-token-123456',
+            'app_secret': 'wa-app-secret-123456',
+        },
+    )
+    assert blocked.status_code == 403
+
+    _upgrade_to_pro(user_id)
+    res_pro = owner.patch(
+        '/api/v1/admin/plans/pro/integrations',
+        json={'integrations': ['telegram', 'slack', 'whatsapp']},
+    )
+    assert res_pro.status_code == 200
+
+    catalog = owner.get(f"/api/v1/bots/{bot['id']}/channels").json()['integration_catalog']
+    wa_item = next(item for item in catalog if item['id'] == 'whatsapp')
+    assert wa_item['available'] is True
+    assert wa_item['allowed_by_plan'] is True
+
+    doc = owner.post(
+        f"/api/v1/bots/{bot['id']}/documents",
+        json={'name': 'Shipping Policy', 'content': 'Standard shipping takes 3 business days and is free over Rs 999.'},
+    )
+    assert doc.status_code == 202
+
+    wa_posts = []
+    app_secret = 'wa-app-secret-123456'
+
+    class FakeWhatsAppAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            if url.endswith('/109876543210123'):
+                return _MockResponse(200, {'id': '109876543210123', 'display_phone_number': '+91 98765 43210', 'verified_name': 'Fenisim Store'})
+            return _MockResponse(404, {'error': {'message': 'Not found'}})
+
+        async def post(self, url, **kwargs):
+            if url.endswith('/109876543210123/messages'):
+                wa_posts.append(kwargs.get('json'))
+                return _MockResponse(200, {'messaging_product': 'whatsapp', 'messages': [{'id': f'wamid.out.{len(wa_posts)}'}]})
+            return _MockResponse(200, {'ok': True})
+
+    def sign(body_bytes: bytes) -> str:
+        return 'sha256=' + hmac.new(app_secret.encode('utf-8'), body_bytes, hashlib.sha256).hexdigest()
+
+    with patch('services.api.channels.httpx.AsyncClient', FakeWhatsAppAsyncClient):
+        connected = owner.post(
+            f"/api/v1/bots/{bot['id']}/channels/whatsapp",
+            json={
+                'phone_number_id': '109876543210123',
+                'waba_id': '102938475610293',
+                'access_token': 'EAAG-fake-whatsapp-token-123456',
+                'app_secret': app_secret,
+                'verify_token': 'fenisim-verify-token',
+                'public_base_url': 'https://api.fenisim.example',
+                'alert_phone': '+91 99999 00001',
+            },
+        )
+        assert connected.status_code == 201
+        conn = connected.json()['connection']
+        assert conn['display_name'] == 'Fenisim Store (+91 98765 43210)'
+        assert conn['verify_token'] == 'fenisim-verify-token'
+        assert conn['webhook_url'] == f"https://api.fenisim.example/api/v1/channels/whatsapp/{conn['id']}/webhook"
+
+        # GET webhook verification succeeds for valid token and rejects wrong token.
+        bad_verify = owner.get(
+            f"/api/v1/channels/whatsapp/{conn['id']}/webhook",
+            params={'hub.mode': 'subscribe', 'hub.verify_token': 'wrong', 'hub.challenge': 'chal-123'},
+        )
+        assert bad_verify.status_code == 403
+
+        good_verify = owner.get(
+            '/api/v1/channels/whatsapp/webhook',
+            params={'hub.mode': 'subscribe', 'hub.verify_token': 'fenisim-verify-token', 'hub.challenge': 'chal-123'},
+        )
+        assert good_verify.status_code == 200
+        assert good_verify.text == 'chal-123'
+
+        # Invalid signature is rejected.
+        inbound_payload = {
+            'object': 'whatsapp_business_account',
+            'entry': [{
+                'id': '102938475610293',
+                'changes': [{
+                    'field': 'messages',
+                    'value': {
+                        'messaging_product': 'whatsapp',
+                        'metadata': {'display_phone_number': '+91 98765 43210', 'phone_number_id': '109876543210123'},
+                        'contacts': [{'profile': {'name': 'Riya'}, 'wa_id': '919811122233'}],
+                        'messages': [{'from': '919811122233', 'id': 'wamid.in.1', 'type': 'text', 'text': {'body': 'How long does standard shipping take?'}}],
+                    },
+                }],
+            }],
+        }
+        inbound_bytes = json.dumps(inbound_payload).encode('utf-8')
+        bad_sig = owner.post(
+            '/api/v1/channels/whatsapp/webhook',
+            content=inbound_bytes,
+            headers={'Content-Type': 'application/json', 'X-Hub-Signature-256': 'sha256=deadbeef'},
+        )
+        assert bad_sig.status_code == 403
+
+        # Valid inbound message executes RAG and replies back via Graph API.
+        ok_msg = owner.post(
+            '/api/v1/channels/whatsapp/webhook',
+            content=inbound_bytes,
+            headers={'Content-Type': 'application/json', 'X-Hub-Signature-256': sign(inbound_bytes)},
+        )
+        assert ok_msg.status_code == 200
+        assert ok_msg.json()['queued'] == 1
+        assert len(wa_posts) == 1
+        assert wa_posts[0]['to'] == '919811122233'
+        assert wa_posts[0]['context'] == {'message_id': 'wamid.in.1'}
+        assert '3 business days' in wa_posts[0]['text']['body']
+
+        # Duplicate wamid is ignored safely.
+        dup_msg = owner.post(
+            '/api/v1/channels/whatsapp/webhook',
+            content=inbound_bytes,
+            headers={'Content-Type': 'application/json', 'X-Hub-Signature-256': sign(inbound_bytes)},
+        )
+        assert dup_msg.json()['queued'] == 0
+        assert len(wa_posts) == 1
+
+        # Unanswered question sends a Flag alert to alert_phone.
+        gap_payload = {
+            'object': 'whatsapp_business_account',
+            'entry': [{
+                'changes': [{
+                    'field': 'messages',
+                    'value': {
+                        'metadata': {'phone_number_id': '109876543210123'},
+                        'contacts': [{'profile': {'name': 'Riya'}, 'wa_id': '919811122233'}],
+                        'messages': [{'from': '919811122233', 'id': 'wamid.in.2', 'type': 'text', 'text': {'body': 'Do you deliver to Mars?'}}],
+                    },
+                }],
+            }],
+        }
+        gap_bytes = json.dumps(gap_payload).encode('utf-8')
+        gap_res = owner.post(
+            f"/api/v1/channels/whatsapp/{conn['id']}/webhook",
+            content=gap_bytes,
+            headers={'Content-Type': 'application/json', 'X-Hub-Signature-256': sign(gap_bytes)},
+        )
+        assert gap_res.status_code == 200
+        assert len(wa_posts) == 3
+        assert wa_posts[1]['to'] == '919811122233'
+        assert wa_posts[2]['to'] == '919999900001'
+        assert 'Unanswered question flagged' in wa_posts[2]['text']['body']
+
+        # Test button sends to alert_phone.
+        test_res = owner.post(
+            f"/api/v1/bots/{bot['id']}/channels/{conn['id']}/test",
+            json={'message': 'Tell me about standard shipping.'},
+        )
+        assert test_res.status_code == 200
+        assert test_res.json()['delivered_to_alert_target'] is True
+        assert len(wa_posts) == 4
+
+        # Interactive button reply extracts button title and responds via AI.
+        interactive_payload = {
+            'entry': [{
+                'changes': [{
+                    'field': 'messages',
+                    'value': {
+                        'metadata': {'phone_number_id': '109876543210123'},
+                        'messages': [{
+                            'from': '919811122233',
+                            'id': 'wamid.in.3',
+                            'type': 'interactive',
+                            'interactive': {'type': 'button_reply', 'button_reply': {'id': 'btn_1', 'title': 'How long does standard shipping take?'}},
+                        }],
+                    },
+                }],
+            }],
+        }
+        inter_bytes = json.dumps(interactive_payload).encode('utf-8')
+        inter_res = owner.post(
+            '/api/v1/channels/whatsapp/webhook',
+            content=inter_bytes,
+            headers={'Content-Type': 'application/json', 'X-Hub-Signature-256': sign(inter_bytes)},
+        )
+        assert inter_res.status_code == 200
+        assert len(wa_posts) == 5
+        assert '3 business days' in wa_posts[4]['text']['body']
+
+        # Human takeover suppresses AI auto-reply and manual reply sends to customer on WhatsApp.
+        convs = owner.get(f"/api/v1/bots/{bot['id']}/conversations").json()
+        wa_conv = next(c for c in convs['items'] if c['visitor_id'] == 'whatsapp:919811122233')
+        handoff = owner.patch(
+            f"/api/v1/bots/{bot['id']}/conversations/{wa_conv['id']}/handoff",
+            json={'active': True},
+        )
+        assert handoff.status_code == 200
+
+        paused_payload = {
+            'entry': [{
+                'changes': [{
+                    'field': 'messages',
+                    'value': {
+                        'metadata': {'phone_number_id': '109876543210123'},
+                        'messages': [{'from': '919811122233', 'id': 'wamid.in.4', 'type': 'text', 'text': {'body': 'Anyone there?'}}],
+                    },
+                }],
+            }],
+        }
+        paused_bytes = json.dumps(paused_payload).encode('utf-8')
+        paused_res = owner.post(
+            '/api/v1/channels/whatsapp/webhook',
+            content=paused_bytes,
+            headers={'Content-Type': 'application/json', 'X-Hub-Signature-256': sign(paused_bytes)},
+        )
+        assert paused_res.status_code == 200
+        assert len(wa_posts) == 5
+
+        human_reply = owner.post(
+            f"/api/v1/bots/{bot['id']}/conversations/{wa_conv['id']}/reply",
+            json={'message': 'Hi Riya, our Fenisim team is checking your order now!'},
+        )
+        assert human_reply.status_code == 200
+        assert human_reply.json()['delivered'] is True
+        assert len(wa_posts) == 6
+        assert wa_posts[5]['to'] == '919811122233'
+        assert 'Fenisim team' in wa_posts[5]['text']['body']

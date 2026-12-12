@@ -24,8 +24,7 @@ INTEGRATION_CATALOG = [
         'name': 'WhatsApp Business',
         'tagline': 'Official Meta Cloud API replies, quick buttons, and QR-to-WhatsApp.',
         'doc_slug': 'connect-whatsapp-business',
-        'available': False,
-        'phase': 'next',
+        'available': True,
     },
 ]
 INTEGRATION_ORDER = [item['id'] for item in INTEGRATION_CATALOG]

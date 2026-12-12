@@ -1,4 +1,4 @@
-"""Multi-tenant messaging channel integrations (Telegram & Slack now, WhatsApp planned next)."""
+"""Multi-tenant messaging channel integrations (Telegram, Slack & WhatsApp Business)."""
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DBSession
@@ -28,6 +28,7 @@ from .workflow import cipher, record_bot_log
 
 logger = logging.getLogger('agentforge.channels')
 router = APIRouter(tags=['channels'])
+WHATSAPP_GRAPH_VERSION = os.getenv('WHATSAPP_GRAPH_VERSION', 'v21.0').strip() or 'v21.0'
 
 
 def _free_trial_expired(user: User) -> bool:
@@ -98,7 +99,9 @@ def _connection_data(conn: ChannelConnection, request: Request | None = None) ->
         webhook_url = f'{origin}/api/v1/channels/telegram/{conn.id}/webhook'
     elif conn.channel == 'slack':
         webhook_url = f'{origin}/api/v1/channels/slack/{conn.id}/events'
-    return {
+    elif conn.channel == 'whatsapp':
+        webhook_url = f'{origin}/api/v1/channels/whatsapp/{conn.id}/webhook'
+    data = {
         'id': conn.id,
         'bot_id': conn.bot_id,
         'channel': conn.channel,
@@ -112,6 +115,9 @@ def _connection_data(conn: ChannelConnection, request: Request | None = None) ->
         'created_at': conn.created_at,
         'updated_at': conn.updated_at,
     }
+    if conn.channel == 'whatsapp':
+        data['verify_token'] = conn.webhook_secret
+    return data
 
 
 def _claim_webhook_event(db: DBSession, event_id: str) -> bool:
@@ -197,8 +203,52 @@ async def _send_slack_message(bot_token: str, channel_id: str, text: str, thread
         return False, str(exc)
 
 
+def _normalize_phone_digits(raw: str) -> str:
+    return re.sub(r'[^0-9]', '', (raw or '').strip())
+
+
+async def _send_whatsapp_message(
+    access_token: str,
+    phone_number_id: str,
+    to_phone: str,
+    text: str,
+    reply_to_message_id: str | None = None,
+) -> tuple[bool, str | None]:
+    clean_to = _normalize_phone_digits(to_phone)
+    clean_phone_id = (phone_number_id or '').strip()
+    if not clean_to or not clean_phone_id:
+        return False, 'Missing WhatsApp phone number ID or recipient number.'
+    chunks = _split_chunks(text, 3800)
+    if not chunks:
+        return True, None
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            for idx, chunk in enumerate(chunks):
+                payload: dict = {
+                    'messaging_product': 'whatsapp',
+                    'recipient_type': 'individual',
+                    'to': clean_to,
+                    'type': 'text',
+                    'text': {'preview_url': False, 'body': chunk},
+                }
+                if reply_to_message_id and idx == 0:
+                    payload['context'] = {'message_id': reply_to_message_id}
+                resp = await client.post(
+                    f'https://graph.facebook.com/{WHATSAPP_GRAPH_VERSION}/{clean_phone_id}/messages',
+                    headers={'Authorization': f'Bearer {access_token}'},
+                    json=payload,
+                )
+                data = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+                if resp.status_code >= 400 or data.get('error'):
+                    err_obj = data.get('error') if isinstance(data.get('error'), dict) else {}
+                    return False, str(err_obj.get('message') or f'HTTP {resp.status_code}')
+        return True, None
+    except Exception as exc:
+        return False, str(exc)
+
+
 async def dispatch_channel_alerts(bot_id: str, *, lead: dict | None = None, flag: dict | None = None) -> None:
-    """Push lead capture or knowledge-gap alerts to connected Slack/Telegram owner channels."""
+    """Push lead capture or knowledge-gap alerts to connected Slack/Telegram/WhatsApp owner channels."""
     if not lead and not flag:
         return
     with Session() as db:
@@ -211,9 +261,9 @@ async def dispatch_channel_alerts(bot_id: str, *, lead: dict | None = None, flag
             cfg = conn.config or {}
             creds = _decrypt_json(conn.encrypted_credentials)
             if lead and cfg.get('notify_leads'):
-                targets.append((conn.channel, cfg, creds))
+                targets.append((conn.channel, conn.external_account_id, cfg, creds))
             elif flag and cfg.get('notify_flags'):
-                targets.append((conn.channel, cfg, creds))
+                targets.append((conn.channel, conn.external_account_id, cfg, creds))
         bot_name = bot.name
 
     if not targets:
@@ -236,7 +286,7 @@ async def dispatch_channel_alerts(bot_id: str, *, lead: dict | None = None, flag
             f"\"{str(flag.get('question') or '')[:300]}\""
         )
 
-    for channel, cfg, creds in targets:
+    for channel, ext_id, cfg, creds in targets:
         if channel == 'telegram':
             chat_id = str(cfg.get('alert_chat_id') or '').strip()
             token = str(creds.get('bot_token') or '').strip()
@@ -247,6 +297,12 @@ async def dispatch_channel_alerts(bot_id: str, *, lead: dict | None = None, flag
             token = str(creds.get('bot_token') or '').strip()
             if channel_id and token:
                 await _send_slack_message(token, channel_id, alert_text)
+        elif channel == 'whatsapp':
+            alert_phone = str(cfg.get('alert_phone') or '').strip()
+            phone_number_id = str(cfg.get('phone_number_id') or ext_id or '').strip()
+            token = str(creds.get('access_token') or '').strip()
+            if alert_phone and phone_number_id and token:
+                await _send_whatsapp_message(token, phone_number_id, alert_phone, alert_text)
 
 
 # ---------------------------------------------------------------------------
@@ -274,10 +330,24 @@ class SlackConnectInput(BaseModel):
     reply_in_channels: bool = True
 
 
+class WhatsAppConnectInput(BaseModel):
+    phone_number_id: str = Field(min_length=5, max_length=64)
+    waba_id: str = Field(default='', max_length=64)
+    access_token: str = Field(min_length=15, max_length=600)
+    app_secret: str = Field(min_length=8, max_length=200)
+    verify_token: str = Field(default='', max_length=120)
+    public_base_url: str = Field(default='', max_length=400)
+    alert_phone: str = Field(default='', max_length=40)
+    notify_leads: bool = True
+    notify_flags: bool = True
+
+
 class ChannelUpdateInput(BaseModel):
     enabled: bool | None = None
+    public_base_url: str | None = Field(default=None, max_length=400)
     alert_chat_id: str | None = Field(default=None, max_length=80)
     alert_channel: str | None = Field(default=None, max_length=120)
+    alert_phone: str | None = Field(default=None, max_length=40)
     notify_leads: bool | None = None
     notify_flags: bool | None = None
     reply_in_channels: bool | None = None
@@ -656,6 +726,98 @@ async def connect_slack_manual(
     return {'connection': _connection_data(conn, request)}
 
 
+@router.post('/api/v1/bots/{bot_id}/channels/whatsapp', status_code=201)
+async def connect_whatsapp(
+    bot_id: str,
+    body: WhatsAppConnectInput,
+    request: Request,
+    db: DBSession = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    bot = owned_bot(db, bot_id, user)
+    _require_integration(db, user, 'whatsapp')
+    rate_limit(db, f'channel_connect:{user.id}', 20, 300)
+
+    phone_number_id = body.phone_number_id.strip()
+    waba_id = body.waba_id.strip()
+    access_token = body.access_token.strip()
+    app_secret = body.app_secret.strip()
+    public_base = body.public_base_url.strip().rstrip('/')
+    if public_base and not public_base.startswith(('http://', 'https://')):
+        raise HTTPException(422, 'Public webhook base URL must start with https:// or http://.')
+    if not re.fullmatch(r'[0-9]{5,64}', phone_number_id):
+        raise HTTPException(422, 'WhatsApp Phone Number ID must contain digits only.')
+
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.get(
+                f'https://graph.facebook.com/{WHATSAPP_GRAPH_VERSION}/{phone_number_id}',
+                params={'fields': 'display_phone_number,verified_name'},
+                headers={'Authorization': f'Bearer {access_token}'},
+            )
+            info = resp.json() if resp.headers.get('content-type', '').startswith('application/json') else {}
+    except Exception as exc:
+        raise HTTPException(502, 'Could not reach Meta Graph API to verify the WhatsApp Phone Number ID.') from exc
+
+    if resp.status_code >= 400 or info.get('error'):
+        err_obj = info.get('error') if isinstance(info.get('error'), dict) else {}
+        raise HTTPException(422, str(err_obj.get('message') or 'Invalid WhatsApp access token or Phone Number ID.'))
+
+    display_phone = str(info.get('display_phone_number') or '').strip()
+    verified_name = str(info.get('verified_name') or '').strip()
+    if verified_name and display_phone:
+        display_name = f'{verified_name} ({display_phone})'
+    else:
+        display_name = verified_name or display_phone or f'WhatsApp ({phone_number_id})'
+
+    existing = db.query(ChannelConnection).filter_by(bot_id=bot.id, channel='whatsapp').first()
+    verify_token = body.verify_token.strip() or (existing.webhook_secret if (existing and existing.webhook_secret) else secrets.token_urlsafe(24))
+    encrypted = _encrypt_json({'access_token': access_token, 'app_secret': app_secret})
+    cfg = {
+        'phone_number_id': phone_number_id,
+        'waba_id': waba_id,
+        'display_phone_number': display_phone,
+        'verified_name': verified_name,
+        'public_base_url': public_base,
+        'alert_phone': _normalize_phone_digits(body.alert_phone),
+        'notify_leads': body.notify_leads,
+        'notify_flags': body.notify_flags,
+    }
+    if existing:
+        existing.external_account_id = phone_number_id
+        existing.display_name = display_name
+        existing.encrypted_credentials = encrypted
+        existing.webhook_secret = verify_token
+        existing.status = 'connected'
+        existing.last_error = None
+        existing.config = cfg
+        existing.updated_at = now()
+        conn = existing
+    else:
+        conn = ChannelConnection(
+            bot_id=bot.id,
+            user_id=user.id,
+            channel='whatsapp',
+            status='connected',
+            external_account_id=phone_number_id,
+            display_name=display_name,
+            encrypted_credentials=encrypted,
+            webhook_secret=verify_token,
+            config=cfg,
+        )
+        db.add(conn)
+        db.flush()
+    db.commit()
+    record_bot_log(
+        db,
+        bot.id,
+        'dashboard',
+        None,
+        {'event_type': 'channel_connected', 'severity': 'info', 'title': f'WhatsApp connected ({display_name})', 'details': {'channel': 'whatsapp', 'phone_number_id': phone_number_id}},
+    )
+    return {'connection': _connection_data(conn, request)}
+
+
 @router.patch('/api/v1/bots/{bot_id}/channels/{connection_id}')
 def update_channel_connection(
     bot_id: str,
@@ -674,10 +836,17 @@ def update_channel_connection(
     cfg = dict(conn.config or {})
     if body.enabled is not None:
         conn.status = 'connected' if body.enabled else 'disabled'
+    if body.public_base_url is not None:
+        public_base = body.public_base_url.strip().rstrip('/')
+        if public_base and not public_base.startswith(('http://', 'https://')):
+            raise HTTPException(422, 'Public webhook base URL must start with https:// or http://.')
+        cfg['public_base_url'] = public_base
     if body.alert_chat_id is not None:
         cfg['alert_chat_id'] = body.alert_chat_id.strip()
     if body.alert_channel is not None:
         cfg['alert_channel'] = body.alert_channel.strip()
+    if body.alert_phone is not None:
+        cfg['alert_phone'] = _normalize_phone_digits(body.alert_phone)
     if body.notify_leads is not None:
         cfg['notify_leads'] = body.notify_leads
     if body.notify_flags is not None:
@@ -722,6 +891,9 @@ async def test_channel_connection(
         delivered, delivery_error = await _send_telegram_message(creds['bot_token'], str(cfg['alert_chat_id']), f"[Test reply]\n{formatted}")
     elif conn.channel == 'slack' and cfg.get('alert_channel') and creds.get('bot_token'):
         delivered, delivery_error = await _send_slack_message(creds['bot_token'], str(cfg['alert_channel']), f"[Test reply]\n{formatted}")
+    elif conn.channel == 'whatsapp' and cfg.get('alert_phone') and creds.get('access_token'):
+        phone_number_id = str(cfg.get('phone_number_id') or conn.external_account_id or '').strip()
+        delivered, delivery_error = await _send_whatsapp_message(creds['access_token'], phone_number_id, str(cfg['alert_phone']), f"[Test reply]\n{formatted}")
 
     return {
         'ok': True,
@@ -818,7 +990,7 @@ async def send_human_reply(
     delivered = False
     delivery_error = None
     channel = conv.channel or 'web'
-    if channel in ('telegram', 'slack') and conv.external_thread_id:
+    if channel in ('telegram', 'slack', 'whatsapp') and conv.external_thread_id:
         conn = db.query(ChannelConnection).filter_by(bot_id=bot_id, channel=channel, status='connected').first()
         if not conn:
             delivery_error = f'No active {channel.title()} connection on this agent.'
@@ -829,6 +1001,9 @@ async def send_human_reply(
             elif channel == 'slack':
                 ch_id, _, thread_ts = conv.external_thread_id.partition(':')
                 delivered, delivery_error = await _send_slack_message(str(creds.get('bot_token') or ''), ch_id, text, thread_ts=thread_ts or None)
+            elif channel == 'whatsapp':
+                phone_number_id = str((conn.config or {}).get('phone_number_id') or conn.external_account_id or '').strip()
+                delivered, delivery_error = await _send_whatsapp_message(str(creds.get('access_token') or ''), phone_number_id, conv.external_thread_id, text)
 
     return {'ok': True, 'message_id': msg.id, 'handoff_active': True, 'delivered': delivered, 'delivery_error': delivery_error}
 
@@ -1041,3 +1216,227 @@ async def slack_events_global(request: Request, tasks: BackgroundTasks, db: DBSe
 @router.post('/api/v1/channels/slack/{connection_id}/events')
 async def slack_events_scoped(connection_id: str, request: Request, tasks: BackgroundTasks, db: DBSession = Depends(get_db)):
     return await _handle_slack_events_request(request, tasks, db, connection_id=connection_id)
+
+
+# ---------------------------------------------------------------------------
+# Public Webhooks: WhatsApp Business Cloud API
+# ---------------------------------------------------------------------------
+
+def _verify_whatsapp_signature(app_secret: str, signature_header: str, body_bytes: bytes) -> bool:
+    if not app_secret or not signature_header or not signature_header.startswith('sha256='):
+        return False
+    expected = 'sha256=' + hmac.new(app_secret.encode('utf-8'), body_bytes, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature_header)
+
+
+def _extract_whatsapp_text(msg: dict) -> str:
+    msg_type = str(msg.get('type') or '')
+    if msg_type == 'text':
+        return str((msg.get('text') or {}).get('body') or '').strip()
+    if msg_type == 'button':
+        return str((msg.get('button') or {}).get('text') or '').strip()
+    if msg_type == 'interactive':
+        interactive = msg.get('interactive') or {}
+        btn = interactive.get('button_reply') or {}
+        lst = interactive.get('list_reply') or {}
+        return str(btn.get('title') or lst.get('title') or '').strip()
+    return ''
+
+
+async def _process_whatsapp_message(
+    connection_id: str,
+    bot_id: str,
+    phone_number_id: str,
+    sender_phone: str,
+    sender_name: str,
+    text: str,
+    message_id: str,
+) -> None:
+    with Session() as db:
+        conn = db.get(ChannelConnection, connection_id)
+        if not conn or conn.status != 'connected':
+            return
+        bot = db.get(Bot, bot_id)
+        owner = db.get(User, bot.user_id) if bot else None
+        if not bot or not owner or 'whatsapp' not in _allowed_for_user(db, owner):
+            return
+        creds = _decrypt_json(conn.encrypted_credentials)
+        access_token = str(creds.get('access_token') or '')
+        resolved_phone_id = str((conn.config or {}).get('phone_number_id') or conn.external_account_id or phone_number_id or '').strip()
+    if not access_token or not resolved_phone_id:
+        return
+
+    result = await execute_channel_turn(
+        bot_id,
+        channel='whatsapp',
+        external_thread_id=sender_phone,
+        message_text=text,
+        external_user_id=sender_phone,
+        external_user_name=sender_name,
+    )
+    if result.get('handoff_active') or not result.get('handled'):
+        return
+
+    reply = _format_channel_answer(result)
+    ok, err = await _send_whatsapp_message(
+        access_token,
+        resolved_phone_id,
+        sender_phone,
+        reply,
+        reply_to_message_id=message_id or None,
+    )
+    if result.get('captured_lead'):
+        await dispatch_channel_alerts(bot_id, lead=result['captured_lead'])
+    elif result.get('flag_reason') and result.get('abstained'):
+        await dispatch_channel_alerts(bot_id, flag={'question': result['user_question'], 'reason': result['flag_reason']})
+
+    with Session() as db:
+        conn = db.get(ChannelConnection, connection_id)
+        if conn:
+            conn.last_event_at = now()
+            conn.last_error = err if not ok else None
+            db.commit()
+
+
+def _handle_whatsapp_verify(request: Request, db: DBSession, connection_id: str | None = None):
+    mode = request.query_params.get('hub.mode', '')
+    token = request.query_params.get('hub.verify_token', '')
+    challenge = request.query_params.get('hub.challenge', '')
+    if mode != 'subscribe' or not token:
+        raise HTTPException(403, 'Invalid WhatsApp webhook verification request.')
+
+    if connection_id:
+        conn = db.query(ChannelConnection).filter_by(id=connection_id, channel='whatsapp').first()
+        if not conn or not conn.webhook_secret or not hmac.compare_digest(token, conn.webhook_secret):
+            raise HTTPException(403, 'Invalid WhatsApp verify token.')
+        return PlainTextResponse(challenge)
+
+    conns = db.query(ChannelConnection).filter_by(channel='whatsapp').all()
+    if any(c.webhook_secret and hmac.compare_digest(token, c.webhook_secret) for c in conns):
+        return PlainTextResponse(challenge)
+    env_token = os.getenv('WHATSAPP_VERIFY_TOKEN', '').strip()
+    if env_token and hmac.compare_digest(token, env_token):
+        return PlainTextResponse(challenge)
+    raise HTTPException(403, 'Invalid WhatsApp verify token.')
+
+
+async def _handle_whatsapp_webhook(request: Request, tasks: BackgroundTasks, db: DBSession, connection_id: str | None = None):
+    body_bytes = await request.body()
+    try:
+        payload = json.loads(body_bytes.decode('utf-8'))
+    except Exception as exc:
+        raise HTTPException(400, 'Invalid WhatsApp webhook payload.') from exc
+
+    entries = payload.get('entry') if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        entries = []
+
+    scoped_conn = None
+    if connection_id:
+        scoped_conn = db.query(ChannelConnection).filter_by(id=connection_id, channel='whatsapp').first()
+        if not scoped_conn:
+            raise HTTPException(404, 'WhatsApp connection not found.')
+
+    def _resolve_conn(phone_number_id: str):
+        if scoped_conn is not None:
+            return scoped_conn
+        if phone_number_id:
+            return db.query(ChannelConnection).filter_by(channel='whatsapp', external_account_id=phone_number_id).first()
+        return None
+
+    sig = request.headers.get('X-Hub-Signature-256', '')
+    if scoped_conn is not None:
+        secret = str(_decrypt_json(scoped_conn.encrypted_credentials).get('app_secret') or '').strip() or os.getenv('WHATSAPP_APP_SECRET', '').strip()
+        if not _verify_whatsapp_signature(secret, sig, body_bytes):
+            raise HTTPException(403, 'Invalid WhatsApp webhook signature.')
+        if scoped_conn.status != 'connected':
+            return {'ok': True, 'ignored': 'disabled'}
+
+    verified_global = scoped_conn is not None
+    queued = 0
+    for entry in entries:
+        changes = entry.get('changes') if isinstance(entry, dict) else None
+        if not isinstance(changes, list):
+            continue
+        for change in changes:
+            if not isinstance(change, dict) or change.get('field') != 'messages':
+                continue
+            value = change.get('value') or {}
+            metadata = value.get('metadata') or {}
+            phone_number_id = str(metadata.get('phone_number_id') or '').strip()
+            conn = _resolve_conn(phone_number_id)
+
+            if scoped_conn is None:
+                secret = (
+                    str(_decrypt_json(conn.encrypted_credentials).get('app_secret') or '').strip()
+                    if conn
+                    else ''
+                ) or os.getenv('WHATSAPP_APP_SECRET', '').strip()
+                if not _verify_whatsapp_signature(secret, sig, body_bytes):
+                    raise HTTPException(403, 'Invalid WhatsApp webhook signature.')
+                verified_global = True
+
+            if not conn or conn.status != 'connected':
+                continue
+
+            contacts = value.get('contacts') or []
+            contact_names: dict[str, str] = {}
+            for contact in contacts:
+                if isinstance(contact, dict):
+                    wa_id = _normalize_phone_digits(str(contact.get('wa_id') or ''))
+                    name = str((contact.get('profile') or {}).get('name') or '').strip()
+                    if wa_id and name:
+                        contact_names[wa_id] = name
+
+            messages = value.get('messages') or []
+            if not isinstance(messages, list):
+                continue
+            for msg in messages:
+                if not isinstance(msg, dict):
+                    continue
+                msg_id = str(msg.get('id') or '').strip()
+                if msg_id and not _claim_webhook_event(db, f'whatsapp:{conn.id}:{msg_id}'):
+                    continue
+                sender_phone = _normalize_phone_digits(str(msg.get('from') or ''))
+                text = _extract_whatsapp_text(msg)
+                if not sender_phone or not text:
+                    continue
+                sender_name = contact_names.get(sender_phone) or f'WhatsApp +{sender_phone}'
+                tasks.add_task(
+                    _process_whatsapp_message,
+                    conn.id,
+                    conn.bot_id,
+                    phone_number_id or conn.external_account_id,
+                    sender_phone,
+                    sender_name,
+                    text,
+                    msg_id,
+                )
+                queued += 1
+
+    if not verified_global:
+        env_secret = os.getenv('WHATSAPP_APP_SECRET', '').strip()
+        if not _verify_whatsapp_signature(env_secret, sig, body_bytes):
+            raise HTTPException(403, 'Invalid WhatsApp webhook signature.')
+
+    return {'ok': True, 'queued': queued}
+
+
+@router.get('/api/v1/channels/whatsapp/webhook')
+def whatsapp_verify_global(request: Request, db: DBSession = Depends(get_db)):
+    return _handle_whatsapp_verify(request, db, connection_id=None)
+
+
+@router.get('/api/v1/channels/whatsapp/{connection_id}/webhook')
+def whatsapp_verify_scoped(connection_id: str, request: Request, db: DBSession = Depends(get_db)):
+    return _handle_whatsapp_verify(request, db, connection_id=connection_id)
+
+
+@router.post('/api/v1/channels/whatsapp/webhook')
+async def whatsapp_webhook_global(request: Request, tasks: BackgroundTasks, db: DBSession = Depends(get_db)):
+    return await _handle_whatsapp_webhook(request, tasks, db, connection_id=None)
+
+
+@router.post('/api/v1/channels/whatsapp/{connection_id}/webhook')
+async def whatsapp_webhook_scoped(connection_id: str, request: Request, tasks: BackgroundTasks, db: DBSession = Depends(get_db)):
+    return await _handle_whatsapp_webhook(request, tasks, db, connection_id=connection_id)

@@ -83,7 +83,7 @@ async def security_headers(request, call_next):
         if request.headers.get('origin') == WEB_ORIGIN: headers['Access-Control-Allow-Credentials'] = 'true'
         return Response(headers=headers)
     # Cookie-authenticated mutations require the trusted origin; API keys and signed webhooks use explicit credentials.
-    is_webhook = request.url.path.startswith('/api/v1/chat/') or request.url.path.startswith('/api/v1/channels/telegram/') or request.url.path.startswith('/api/v1/channels/slack/') or request.url.path.startswith('/api/v1/webhooks/')
+    is_webhook = request.url.path.startswith('/api/v1/chat/') or request.url.path.startswith('/api/v1/channels/telegram/') or request.url.path.startswith('/api/v1/channels/slack/') or request.url.path.startswith('/api/v1/channels/whatsapp/') or request.url.path.startswith('/api/v1/webhooks/')
     if request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and request.cookies.get('agentforge_session') and not is_webhook:
         if request.headers.get('origin') not in (None, *TRUSTED_WEB_ORIGINS):
             return Response('Untrusted request origin', status_code=403)
