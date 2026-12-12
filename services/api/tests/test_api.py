@@ -87,8 +87,13 @@ def test_conversation_ids_are_visitor_scoped(owner,bot):
     assert response.status_code==404
 
 def test_quotas_and_api_key_revocation(owner,bot):
+    from services.api.database import Session, User
+    assert owner.post('/api/v1/bots',json={'name':'Second'}).status_code==403
+    with Session() as db:
+        user=db.query(User).filter_by(email='owner@example.com').first()
+        user.plan='pro'
+        db.commit()
     assert owner.post('/api/v1/bots',json={'name':'Second'}).status_code==201
-    assert owner.post('/api/v1/bots',json={'name':'Third'}).status_code==403
     key=owner.post('/api/v1/account/keys',json={'name':'CI'}).json()
     with TestClient(app) as machine:
         machine.headers['Authorization']='Bearer '+key['key']

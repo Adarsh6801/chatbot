@@ -70,8 +70,12 @@ def test_shared_rate_limit_is_atomic(client):
         assert error.value.status_code==429
 
 def test_monthly_message_quota_counts_all_agents(owner,bot):
+    from services.api.database import User
     with Session() as db:
         agent=db.get(Bot,bot['id'])
+        user=db.get(User,agent.user_id)
+        user.subscription_tokens=0
+        user.topup_tokens=0
         c=Conversation(bot_id=agent.id,visitor_id='fixture-visitor')
         db.add(c);db.flush()
         db.add_all([Message(bot_id=agent.id,conversation_id=c.id,role='user',content='test') for _ in range(100)])
