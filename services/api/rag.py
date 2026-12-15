@@ -287,7 +287,7 @@ def retrieve(query, chunks, limit=8, query_vector=None):
     keyword_rank = sorted(scores, key=lambda x: x['bm25'], reverse=True)[:50]
     fused = rrf([[s['chunk'].id for s in vector_rank], [s['chunk'].id for s in keyword_rank]])
     # Offline reranker rewards lexical coverage; Cohere can replace this with a cross-encoder.
-    result = sorted(scores, key=lambda x: (x['confidence'], fused[x['chunk'].id]), reverse=True)[:50]
+    result = sorted(scores, key=lambda x: (x['confidence'], fused.get(x['chunk'].id, 0.0)), reverse=True)[:50]
     return result[:limit]
 
 async def rerank(query, hits):

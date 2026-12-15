@@ -184,3 +184,27 @@ def test_ingest_adds_summary_chunk_only_for_large_docs(monkeypatch):
         assert large_chunks[0].ordinal == -1
         assert '[Document Overview & Index: manual.pdf]' in large_chunks[0].content
         assert db.get(Document, large_id).chunk_count == len(large_chunks) - 1
+
+
+def test_retrieve_handles_more_than_50_candidates_without_keyerror():
+    from types import SimpleNamespace
+    from services.api.rag import embed, retrieve
+
+    # Create 80 chunks with distinct vectors/keywords so some chunks sit outside both top-50 slices
+    chunks = []
+    for i in range(80):
+        if i == 0:
+            text = 'FemiSafe menstrual cups are made of medical grade silicone and last up to 10 years.'
+            vec = embed(text)
+        elif i < 55:
+            # High cosine similarity via aligned first dimension, zero keyword match
+            text = f'Unrelated catalog item alpha {i}'
+            vec = [1.0 if j == 0 else 0.0 for j in range(256)]
+        else:
+            # Zero keyword match and negative cosine similarity -> outside both vector_rank[:50] and keyword_rank[:50]
+            text = f'Unrelated catalog item omega {i}'
+            vec = [-1.0 if j == 0 else 0.0 for j in range(256)]
+        chunks.append(SimpleNamespace(id=f'c_{i}', content=text, embedding=vec, embedding_model='local:feature-hash-256'))
+
+    hits = retrieve('What are FemiSafe menstrual cups made of?', chunks, limit=10, query_vector=[1.0 if j == 0 else 0.0 for j in range(256)])
+    assert hits and hits[0]['chunk'].id == 'c_0'
