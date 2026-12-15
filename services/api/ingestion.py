@@ -29,7 +29,11 @@ _INLINE_SPACE_TAGS = {
     'span', 'a', 'button', 'label', 'td', 'th',
     'strong', 'b', 'em', 'i', 'small', 'code', 'time',
 }
-_ZERO_WIDTH_RE = re.compile(r'[\u200b\u200c\u200d\ufeff]')
+_VOID_HTML_TAGS = {
+    'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+    'link', 'meta', 'param', 'source', 'track', 'wbr',
+}
+_ZERO_WIDTH_RE = re.compile(r'[\x00\u200b\u200c\u200d\ufeff]')
 
 
 def clean_extracted_text(raw_text: str, *, preserve_layout: bool = False) -> str:
@@ -62,6 +66,7 @@ class TextHTML(HTMLParser):
         self._skip_stack: list[str] = []
         self._in_title = False
         self.title_parts: list[str] = []
+        self.meta_title = ''
         self.meta_description = ''
 
     def _emit_space(self) -> None:
@@ -75,17 +80,23 @@ class TextHTML(HTMLParser):
     def handle_starttag(self, tag, attrs):
         tag_l = tag.lower()
         attr_map = {k.lower(): (v or '') for k, v in attrs}
-        if tag_l == 'meta' and not self.meta_description:
+        if tag_l == 'meta':
             mkey = (attr_map.get('name') or attr_map.get('property') or '').lower()
-            if mkey in ('description', 'og:description') and attr_map.get('content'):
-                self.meta_description = html.unescape(attr_map['content']).strip()
+            mval = html.unescape(attr_map.get('content') or '').strip()
+            if mval:
+                if not self.meta_description and mkey in ('description', 'og:description', 'twitter:description'):
+                    self.meta_description = mval
+                elif not self.meta_title and mkey in ('og:title', 'twitter:title'):
+                    self.meta_title = mval
         if tag_l == 'title':
             self._in_title = True
             return
-        if tag_l in _SKIP_HTML_TAGS or 'hidden' in attr_map:
-            self._skip_stack.append(tag_l)
-            return
         if self._skip_stack:
+            if tag_l == self._skip_stack[-1] and tag_l not in _VOID_HTML_TAGS:
+                self._skip_stack.append(tag_l)
+            return
+        if (tag_l in _SKIP_HTML_TAGS or 'hidden' in attr_map) and tag_l not in _VOID_HTML_TAGS:
+            self._skip_stack.append(tag_l)
             return
         if tag_l in _BLOCK_HTML_TAGS:
             self._emit_newline()
@@ -173,7 +184,7 @@ def _html_to_text(raw_html: str) -> str:
     parser.feed(raw_html)
     body = clean_extracted_text(''.join(parser.parts))
     header_bits: list[str] = []
-    title = re.sub(r'\s+', ' ', ''.join(parser.title_parts)).strip()
+    title = re.sub(r'\s+', ' ', ''.join(parser.title_parts) or parser.meta_title).strip()
     if title and title.lower() not in body[:300].lower():
         header_bits.append(f'# {title}')
     meta_desc = re.sub(r'\s+', ' ', parser.meta_description).strip()
@@ -483,7 +494,10 @@ async def ingest(document_id):
                         extracted_products = crawl_result['products']
                 else:
                     content = doc.content
-                if not content.strip(): raise ValueError('No readable text found. Scanned PDFs need OCR before upload.')
+                if not content.strip():
+                    if doc.source_type == 'url':
+                        raise ValueError('No readable text found at this URL. The site may require JavaScript rendering or block automated access.')
+                    raise ValueError('No readable text found. Scanned PDFs need OCR before upload.')
                 chunks = chunk_text(content)
                 chunk_cap = min(10000, max(1000, max_crawl_pages * 35))
                 if len(chunks) > chunk_cap: raise ValueError(f'Document exceeds {chunk_cap} chunks.')
@@ -544,6 +558,7 @@ async def ingest(document_id):
                             snap['widget_config'] = widget_cfg
                             bot.published_config = snap
                 if crawl_result is not None:
+                    crawled_pages = crawl_result.get('crawled_pages', [])
                     doc.crawl_meta = {
                         'crawl_site': crawl_site,
                         'map_products': map_products,
@@ -555,7 +570,8 @@ async def ingest(document_id):
                         'discovered_urls': crawl_result.get('discovered_urls', 1),
                         'products_mapped': len(extracted_products) if map_products else 0,
                         'product_limit': max_catalog_products if map_products else 0,
-                        'crawled_pages': crawl_result.get('crawled_pages', []),
+                        'crawled_pages': crawled_pages,
+                        'crawled_urls': [p['url'] for p in crawled_pages if isinstance(p, dict) and p.get('url')],
                     }
                 db.query(Chunk).filter_by(document_id=doc.id).delete()
                 db.add_all([Chunk(bot_id=doc.bot_id, document_id=doc.id, content=text, embedding=vector, embedding_model=model, ordinal=ordinal) for (ordinal, text), vector in zip(chunk_rows, vectors)])
@@ -578,14 +594,31 @@ async def ingest(document_id):
             return
         except Exception as error:
             if attempt == 2 or isinstance(error, ValueError):
+                import logging
+                logging.getLogger('agentforge').warning(
+                    'Document ingestion failed for %s (%s): %s',
+                    document_id,
+                    type(error).__name__,
+                    error,
+                )
+                if isinstance(error, ValueError):
+                    err_msg = str(error)[:300]
+                elif isinstance(error, httpx.TimeoutException):
+                    err_msg = 'Timed out while fetching this URL. Check that the site is reachable and retry.'
+                elif isinstance(error, httpx.ConnectError):
+                    err_msg = 'Could not connect to this URL from the server. Check the domain and TLS/network access.'
+                elif isinstance(error, httpx.HTTPStatusError):
+                    err_msg = f'Website returned HTTP {error.response.status_code} and could not be crawled.'
+                else:
+                    err_msg = 'Ingestion failed. Check the URL or file and retry.'
                 with Session() as db:
                     doc = db.get(Document, document_id)
                     if doc:
                         bot_id,name=doc.bot_id,doc.name
                         doc.status = 'FAILED'
-                        doc.error = str(error)[:300] if isinstance(error, ValueError) else 'Ingestion failed. Check the URL or file and retry.'
+                        doc.error = err_msg
                         db.commit()
                         from .workflow import record_bot_log
-                        record_bot_log(db,bot_id,'worker',None,{'event_type':'knowledge_source','severity':'error','title':'Knowledge source indexing failed','details':{'document_id':document_id,'name':name,'error_type':type(error).__name__,'error':str(error)[:500] if isinstance(error,ValueError) else 'Ingestion failed. Check the URL or file and retry.'}})
+                        record_bot_log(db,bot_id,'worker',None,{'event_type':'knowledge_source','severity':'error','title':'Knowledge source indexing failed','details':{'document_id':document_id,'name':name,'error_type':type(error).__name__,'error':err_msg}})
                 return
             await asyncio.sleep(2 ** attempt)

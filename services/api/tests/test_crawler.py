@@ -310,3 +310,150 @@ def test_csv_json_product_feed_import_and_admin_crawl_limits(owner, client, monk
     assert search_res.status_code == 200
     assert len(search_res.json()["items"]) == 1
     assert search_res.json()["items"][0]["title"] == "Beta Sneaker"
+
+
+def test_crawler_prefers_ipv4_retries_403_and_preserves_text_after_hidden_void_tags(owner, monkeypatch):
+    from services.api import ingestion
+
+    # 1. Void tags with `hidden` attribute and nested hidden containers must not truncate page content
+    html_sample = (
+        "<html><head><title>Storefront</title></head><body>"
+        "<form><input type='hidden' hidden name='csrf' value='abc'></form>"
+        "<div hidden><div>Secret banner</div></div>"
+        "<h1>Welcome to Storefront</h1>"
+        "<p>We sell handcrafted leather bags with free shipping across India.</p>"
+        "</body></html>"
+    )
+    extracted = ingestion._html_to_text(html_sample)
+    assert "Secret banner" not in extracted
+    assert "Welcome to Storefront" in extracted
+    assert "handcrafted leather bags" in extracted
+
+    # 2. DNS returning IPv6 first should prioritize IPv4, and 403 to bot UA should retry with browser UA
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        return [
+            (10, 1, 6, "", ("2606:4700:4700::1111", int(port or 443), 0, 0)),
+            (2, 1, 6, "", ("104.21.10.20", int(port or 443))),
+        ]
+
+    monkeypatch.setattr(crawler.socket, "getaddrinfo", fake_getaddrinfo)
+    seen_requests = []
+
+    class FakeStreamResp:
+        def __init__(self, status_code, headers, body=b""):
+            self.status_code = status_code
+            self.headers = headers
+            self._body = body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise crawler.httpx.HTTPStatusError("err", request=None, response=None)
+
+        async def aiter_bytes(self):
+            if self._body:
+                yield self._body
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, method, target, headers=None, **kwargs):
+            ua = (headers or {}).get("User-Agent", "")
+            seen_requests.append((target, ua))
+            if ua.startswith("AgentForge/"):
+                return FakeStreamResp(403, {"content-type": "text/html"})
+            return FakeStreamResp(200, {"content-type": "text/html; charset=utf-8"}, html_sample.encode("utf-8"))
+
+    monkeypatch.setattr(crawler.httpx, "AsyncClient", FakeAsyncClient)
+
+    res = owner.post(
+        "/api/v1/bots/from-persona",
+        json={
+            "persona_id": "company",
+            "name": "Leather Shop Bot",
+            "source_url": "https://leather.example.com/",
+            "crawl_site": False,
+        },
+    )
+    assert res.status_code == 201, res.text
+    bot_id = res.json()["id"]
+
+    # First request used IPv4 (not IPv6) and retried with browser UA after 403
+    assert seen_requests[0][0].startswith("https://104.21.10.20/")
+    assert seen_requests[0][1].startswith("AgentForge/")
+    assert seen_requests[1][0].startswith("https://104.21.10.20/")
+    assert "Mozilla/5.0" in seen_requests[1][1]
+
+    with Session() as db:
+        doc = db.query(Document).filter_by(bot_id=bot_id, source_type="url").first()
+        assert doc is not None
+        assert doc.status == "READY"
+        assert doc.chunk_count >= 1
+        assert "handcrafted leather bags" in doc.content
+
+
+def test_crawler_surfaces_clear_http_error_on_blocked_url(owner, monkeypatch):
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        return [(2, 1, 6, "", ("93.184.216.34", int(port or 443)))]
+
+    monkeypatch.setattr(crawler.socket, "getaddrinfo", fake_getaddrinfo)
+
+    class FakeStreamResp:
+        def __init__(self):
+            self.status_code = 403
+            self.headers = {"content-type": "text/html"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def aiter_bytes(self):
+            if False:
+                yield b""
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, method, target, **kwargs):
+            return FakeStreamResp()
+
+    monkeypatch.setattr(crawler.httpx, "AsyncClient", FakeAsyncClient)
+
+    res = owner.post(
+        "/api/v1/bots/from-persona",
+        json={
+            "persona_id": "company",
+            "name": "Blocked Bot",
+            "source_url": "https://blocked.example.com/",
+            "crawl_site": False,
+        },
+    )
+    assert res.status_code == 201
+    bot_id = res.json()["id"]
+    with Session() as db:
+        doc = db.query(Document).filter_by(bot_id=bot_id, source_type="url").first()
+        assert doc is not None
+        assert doc.status == "FAILED"
+        assert doc.chunk_count == 0
+        assert "HTTP 403" in (doc.error or "")

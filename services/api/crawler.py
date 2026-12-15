@@ -41,7 +41,14 @@ _PRIORITY_KEYWORDS = (
 )
 
 
-async def _validate_public_host(url: str) -> tuple[str, str, int, str]:
+_VOID_AND_BROWSER_UA = (
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+)
+_DEFAULT_BOT_UA = 'AgentForge/1.0 (+https://sloty.ai)'
+
+
+def _parse_and_validate_url(url: str) -> tuple[Any, str, int]:
     parsed = urlparse(url)
     if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError('Enter a public HTTP or HTTPS URL.')
@@ -49,15 +56,40 @@ async def _validate_public_host(url: str) -> tuple[str, str, int, str]:
         raise ValueError('Only standard HTTP and HTTPS ports are allowed.')
     host = parsed.hostname.encode('idna').decode()
     port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-    addresses = await asyncio.to_thread(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
-    ips = [item[4][0] for item in addresses]
-    if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
+    return parsed, host, port
+
+
+async def _resolve_public_targets(url: str) -> tuple[str, list[str], int, str]:
+    parsed, host, port = _parse_and_validate_url(url)
+    try:
+        addresses = await asyncio.to_thread(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError(f'Could not resolve website domain "{host}". Check the URL and try again.') from exc
+    raw_ips = [item[4][0].split('%', 1)[0] for item in addresses]
+    if not raw_ips or any(not ipaddress.ip_address(ip).is_global for ip in raw_ips):
         raise ValueError('Private, loopback, and reserved network URLs are not allowed.')
-    ip = ips[0]
-    numeric_host = f'[{ip}]' if ':' in ip else ip
+    # Prefer IPv4 before IPv6 because many Docker/EC2 hosts lack outbound IPv6 routing.
+    ipv4 = list(dict.fromkeys(ip for ip in raw_ips if ':' not in ip))
+    ipv6 = list(dict.fromkeys(ip for ip in raw_ips if ':' in ip))
+    ordered_ips = ipv4 + ipv6
     path = parsed.path or '/'
-    target = f'{parsed.scheme}://{numeric_host}{path}' + ('?' + parsed.query if parsed.query else '')
-    return host, target, port, parsed.scheme
+    suffix = f'{path}' + ('?' + parsed.query if parsed.query else '')
+    targets = [f"{parsed.scheme}://{f'[{ip}]' if ':' in ip else ip}{suffix}" for ip in ordered_ips]
+    return host, targets, port, parsed.scheme
+
+
+async def _validate_public_host(url: str) -> tuple[str, str, int, str]:
+    host, targets, port, scheme = await _resolve_public_targets(url)
+    return host, targets[0], port, scheme
+
+
+_DEFAULT_VALIDATE_PUBLIC_HOST = _validate_public_host
+
+
+def _effective_allowed_types(allowed_types: tuple[str, ...]) -> tuple[str, ...]:
+    if 'text/html' in allowed_types and 'application/xhtml+xml' not in allowed_types:
+        return (*allowed_types, 'application/xhtml+xml')
+    return allowed_types
 
 
 async def fetch_public_bytes_safe(
@@ -69,31 +101,68 @@ async def fetch_public_bytes_safe(
 ) -> tuple[bytes, str, str]:
     """Fetch a public HTTP/HTTPS resource while validating DNS/IP safety on every redirect hop."""
     current_url = url.strip()
+    effective_types = _effective_allowed_types(allowed_types)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
         for _ in range(max_redirects + 1):
-            host, target, _, _ = await _validate_public_host(current_url)
-            async with client.stream(
-                'GET',
-                target,
-                headers={'Host': host, 'User-Agent': 'AgentForge/1.0 (+https://sloty.ai)'},
-                extensions={'sni_hostname': host},
-            ) as response:
-                if response.status_code in _REDIRECT_CODES:
-                    location = (response.headers.get('location') or '').strip()
-                    if not location:
-                        raise ValueError('Redirect response had no target location.')
-                    current_url = urljoin(current_url, location)
-                    continue
-                response.raise_for_status()
-                ctype = response.headers.get('content-type', '').lower()
-                if allowed_types and not any(kind in ctype for kind in allowed_types):
-                    raise ValueError('The URL returned an unsupported content type.')
-                raw = bytearray()
-                async for block in response.aiter_bytes():
-                    raw.extend(block)
-                    if len(raw) > MAX_BYTES:
-                        raise ValueError('Website content exceeds 10 MB.')
-                return bytes(raw), ctype, current_url
+            if _validate_public_host is _DEFAULT_VALIDATE_PUBLIC_HOST:
+                host, targets, _, _ = await _resolve_public_targets(current_url)
+            else:
+                host, target, _, _ = await _validate_public_host(current_url)
+                targets = [target]
+
+            redirect_location = ''
+            last_connect_err: Exception | None = None
+            for target in targets:
+                for ua in (_DEFAULT_BOT_UA, _VOID_AND_BROWSER_UA):
+                    headers = {
+                        'Host': host,
+                        'User-Agent': ua,
+                        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' if 'text/html' in effective_types else 'application/json,text/plain,*/*;q=0.8',
+                        'Accept-Language': 'en-US,en;q=0.9',
+                    }
+                    try:
+                        async with client.stream(
+                            'GET',
+                            target,
+                            headers=headers,
+                            extensions={'sni_hostname': host},
+                        ) as response:
+                            if response.status_code in _REDIRECT_CODES:
+                                redirect_location = (response.headers.get('location') or '').strip()
+                                if not redirect_location:
+                                    raise ValueError('Redirect response had no target location.')
+                                break
+                            if response.status_code in (403, 406) and ua == _DEFAULT_BOT_UA:
+                                continue
+                            if response.status_code == 403:
+                                raise ValueError(f'Website "{host}" blocked automated crawling (HTTP 403).')
+                            if response.status_code == 404:
+                                raise ValueError(f'Page not found at "{current_url}" (HTTP 404).')
+                            if 400 <= response.status_code < 500:
+                                raise ValueError(f'Website "{host}" returned HTTP {response.status_code}.')
+                            response.raise_for_status()
+                            ctype = response.headers.get('content-type', '').lower()
+                            if effective_types and not any(kind in ctype for kind in effective_types):
+                                raise ValueError('The URL returned an unsupported content type.')
+                            raw = bytearray()
+                            async for block in response.aiter_bytes():
+                                raw.extend(block)
+                                if len(raw) > MAX_BYTES:
+                                    raise ValueError('Website content exceeds 10 MB.')
+                            return bytes(raw), ctype, current_url
+                    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                        last_connect_err = exc
+                        break
+                if redirect_location:
+                    break
+            else:
+                if last_connect_err is not None:
+                    raise last_connect_err
+            if redirect_location:
+                current_url = urljoin(current_url, redirect_location)
+                continue
+            if last_connect_err is not None:
+                raise last_connect_err
     raise ValueError('Too many redirects while fetching this URL.')
 
 
