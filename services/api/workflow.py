@@ -309,8 +309,10 @@ async def run_graph(graph,message,state,knowledge,api_log=None,activity_log=None
                     break
         elif kind=='knowledge':
             try: data=await knowledge(render(config.get('query','{{message}}'),variables))
-            except Exception:
+            except Exception as exc:
+                logging.getLogger('agentforge').exception('Workflow knowledge node failed (%s): %s', type(exc).__name__, exc)
                 entry['status']='failed'
+                entry['reason']=type(exc).__name__
                 data={'answer':'Knowledge search is temporarily unavailable. Please try again.','citations':[],'confidence':0,'abstained':True,'model':'guardrail','tokens':0,'cost':0}
             entry['confidence']=data.get('confidence',0);entry['abstained']=bool(data.get('abstained'));entry['citation_count']=len(data.get('citations',[]))
             outputs.append(data['answer']);result.update({k:v for k,v in data.items() if k!='answer'})
@@ -328,7 +330,7 @@ async def knowledge_answer(db,bot,query):
     confidence=max((h['confidence'] for h in hits),default=0)
     if confidence<bot.threshold: return {'answer':"I don't know based on the available documents.",'citations':[],'confidence':confidence,'abstained':True,'model':'guardrail','tokens':0,'cost':0}
     answer,model,tokens,cost=await generate(query,hits,bot.system_prompt,[])
-    citations=[{'id':h['chunk'].id,'index':i+1,'source':db.get(Document,h['chunk'].document_id).name,'excerpt':h['chunk'].content[:500]} for i,h in enumerate(hits)]
+    citations=[{'id':h['chunk'].id,'index':i+1,'source':(doc.name if (doc := db.get(Document,h['chunk'].document_id)) else 'Source'),'excerpt':h['chunk'].content[:500]} for i,h in enumerate(hits)]
     return {'answer':answer,'citations':citations,'confidence':confidence,'abstained':False,'model':model,'tokens':tokens,'cost':cost}
 
 class SaveInput(BaseModel):

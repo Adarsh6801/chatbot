@@ -88,7 +88,7 @@ async def hybrid_search(db, bot_id, query, extra_queries=None):
             if engine.dialect.name == 'postgresql':
                 # Indexed candidate retrieval using vector cosine distance and OR-based FTS keywords so extra question words never block a match.
                 vector_ids = [r[0] for r in db.execute(text('SELECT id FROM chunks WHERE bot_id = :bot AND embedding_model = :model ORDER BY embedding <=> CAST(:vector AS vector) LIMIT 50'), {'bot':bot_id,'model':model,'vector':json.dumps(query_vector)})]
-                content_terms = [re.sub(r"[:&|!*()'\s]+", '', t) for t in words(q_text)]
+                content_terms = [re.sub(r'[^\w]+', '', t) for t in words(q_text)]
                 content_terms = [t for t in content_terms if t][:8]
                 keyword_ids = []
                 if content_terms:
@@ -220,7 +220,7 @@ async def retrieve_bot_context(db, bot_id, query, threshold, limit=10, extra_que
     raw_by_id = {h['chunk'].id: h for h in hits}
     try:
         reranked = await rerank(primary_query, hits[:24])
-    except httpx.HTTPError:
+    except Exception:
         reranked = hits[:8]
     min_floor = min(0.12, threshold)
     filtered = [h for h in reranked if h['confidence'] >= min_floor]

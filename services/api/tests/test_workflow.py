@@ -136,6 +136,31 @@ def test_knowledge_provider_failure_returns_a_failed_step():
     assert result['abstained'] and result['trace'][1]['status']=='failed'
     assert 'internal provider detail' not in result['answer']
 
+
+def test_knowledge_answer_falls_back_when_openai_generation_fails(owner, bot, monkeypatch):
+    from services.api import rag
+    from services.api.database import Bot as BotModel, Chunk, Document
+    from services.api.workflow import knowledge_answer
+
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-test-invalid')
+    with Session() as db:
+        doc = Document(bot_id=bot['id'], name='Store FAQ', source_type='url', source_uri='https://shop.example.com', content='Menstrual cups are reusable for up to 10 years.', status='READY', chunk_count=1)
+        db.add(doc)
+        db.flush()
+        db.add(Chunk(bot_id=bot['id'], document_id=doc.id, content='Menstrual cups are reusable for up to 10 years.', embedding=rag.embed('Menstrual cups are reusable for up to 10 years.'), embedding_model='local:feature-hash-256', ordinal=0))
+        db.commit()
+
+    def failing_client(*a, **kw):
+        return httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(429, json={'error': {'message': 'Rate limit'}})))
+
+    monkeypatch.setattr(rag.httpx, 'AsyncClient', failing_client)
+    with Session() as db:
+        bot_obj = db.get(BotModel, bot['id'])
+        res = asyncio.run(knowledge_answer(db, bot_obj, 'How long are menstrual cups reusable?'))
+        assert res['abstained'] is False
+        assert 'reusable' in res['answer'].lower()
+        assert res['citations'] and res['citations'][0]['source'] == 'Store FAQ'
+
 def test_profile_updates_and_logout_invalidates_session(owner):
     before=owner.get('/api/v1/auth/me').json()
     response=owner.patch('/api/v1/account/profile',json={'name':'Updated Name','company':'Acme','bio':'Building bots','avatar_url':'https://example.com/avatar.png'})
