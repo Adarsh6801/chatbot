@@ -314,3 +314,234 @@ def test_logged_in_paid_user_upgrade_to_custom_plan_and_webhook(client, owner, m
         u = db.get(User, me["id"])
         assert u.plan == "custom"
         assert u.subscription_tokens == 12000000
+
+
+def test_edited_plan_amount_does_not_reuse_stale_pending_razorpay_subscription(client, owner, monkeypatch):
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_key")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "rzp_test_secret")
+    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", "whsec_test_secret")
+
+    _make_admin(monkeypatch, owner)
+
+    created_plans = []
+    created_subs = []
+    cancelled_subs = []
+    sub_state = {
+        "sub_pro_old": {
+            "id": "sub_pro_old",
+            "status": "created",
+            "plan_id": "plan_pro_old",
+            "short_url": "https://rzp.io/i/pro-old",
+            "created_at": 100,
+            "notes": {"plan": "pro"},
+        }
+    }
+
+    class FakeResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError("HTTP error")
+
+    def fake_post(url, **kwargs):
+        if url == "https://api.razorpay.com/v1/plans":
+            idx = len(created_plans) + 1
+            plan_id = "plan_pro_old" if idx == 1 else "plan_pro_new"
+            created_plans.append((plan_id, kwargs["json"]))
+            return FakeResponse(200, {"id": plan_id})
+        if url == "https://api.razorpay.com/v1/subscriptions":
+            body = kwargs["json"]
+            sub_id = "sub_pro_old" if body["plan_id"] == "plan_pro_old" else "sub_pro_new"
+            short_url = "https://rzp.io/i/pro-old" if sub_id == "sub_pro_old" else "https://rzp.io/i/pro-new"
+            sub_state[sub_id] = {
+                "id": sub_id,
+                "status": "created",
+                "plan_id": body["plan_id"],
+                "short_url": short_url,
+                "created_at": 100 if sub_id == "sub_pro_old" else 200,
+                "notes": body.get("notes") or {},
+            }
+            created_subs.append((sub_id, body["plan_id"]))
+            return FakeResponse(200, {"id": sub_id, "short_url": short_url, "status": "created", "plan_id": body["plan_id"]})
+        if url.endswith("/cancel"):
+            cancelled_subs.append(url)
+            return FakeResponse(200, {"status": "cancelled"})
+        raise AssertionError(f"Unexpected POST URL: {url}")
+
+    def fake_get(url, **kwargs):
+        if url == "https://api.razorpay.com/v1/subscriptions":
+            return FakeResponse(200, {"items": list(sub_state.values())})
+        for sub_id, payload in sub_state.items():
+            if url == f"https://api.razorpay.com/v1/subscriptions/{sub_id}":
+                return FakeResponse(200, payload)
+        raise AssertionError(f"Unexpected GET URL: {url}")
+
+    monkeypatch.setattr("services.api.admin.httpx.post", fake_post)
+    monkeypatch.setattr("services.api.billing.httpx.post", fake_post)
+    monkeypatch.setattr("services.api.billing.httpx.get", fake_get)
+
+    # 1. Admin creates initial Pro Razorpay plan (999 INR) and enables Razorpay gateway
+    r1 = owner.post(
+        "/api/v1/admin/plans/provider/razorpay",
+        json={"slug": "pro", "name": "Pro", "amount": 999, "currency": "INR", "interval": "month", "interval_count": 1, "bots": 10, "documents": 100, "tokens": 10000000},
+    )
+    assert r1.status_code == 201
+    assert owner.put("/api/v1/admin/settings/payment-provider", json={"provider": "razorpay"}).status_code == 200
+
+    # 2. Customer registers and starts checkout (leaves pending sub_pro_old with old amount)
+    assert client.post("/api/v1/auth/register", json={"email": "buyer@example.com", "name": "Buyer", "password": "secure-password-123"}).status_code == 201
+    c1 = client.post("/api/v1/billing/checkout", json={"plan": "pro"})
+    assert c1.status_code == 200
+    assert c1.json()["subscription_id"] == "sub_pro_old"
+    assert c1.json()["url"] == "https://rzp.io/i/pro-old"
+
+    # 3. Admin logs in, edits Pro amount from 999 to 1499 (creates new Razorpay plan plan_pro_new)
+    assert client.post("/api/v1/auth/login", json={"email": "owner@example.com", "password": "secure-password-123"}).status_code == 200
+    r2 = owner.post(
+        "/api/v1/admin/plans/provider/razorpay",
+        json={"slug": "pro", "name": "Pro", "amount": 1499, "currency": "INR", "interval": "month", "interval_count": 1, "bots": 10, "documents": 100, "tokens": 10000000},
+    )
+    assert r2.status_code == 201
+    assert r2.json()["plan"]["razorpay_plan_id"] == "plan_pro_new"
+
+    # 4. Customer logs back in, sees new amount listed, and subscribes -> must NOT reuse sub_pro_old!
+    assert client.post("/api/v1/auth/login", json={"email": "buyer@example.com", "password": "secure-password-123"}).status_code == 200
+    usage = client.get("/api/v1/account/usage").json()
+    pro_listed = next(p for p in usage["plans"] if p["slug"] == "pro")
+    assert pro_listed["razorpay_amount"] == 1499
+
+    c2 = client.post("/api/v1/billing/checkout", json={"plan": "pro"})
+    assert c2.status_code == 200
+    assert c2.json()["subscription_id"] == "sub_pro_new"
+    assert c2.json()["url"] == "https://rzp.io/i/pro-new"
+    assert c2.json().get("reused") is not True
+    assert ("sub_pro_new", "plan_pro_new") in created_subs
+    assert "https://api.razorpay.com/v1/subscriptions/sub_pro_old/cancel" in cancelled_subs
+
+
+def test_edited_custom_plan_and_polling_replacement_subscription(client, owner, monkeypatch):
+    monkeypatch.setenv("RAZORPAY_KEY_ID", "rzp_test_key")
+    monkeypatch.setenv("RAZORPAY_KEY_SECRET", "rzp_test_secret")
+    monkeypatch.setenv("RAZORPAY_WEBHOOK_SECRET", "whsec_test_secret")
+
+    _make_admin(monkeypatch, owner)
+    reg = client.post("/api/v1/auth/register", json={"email": "vip@example.com", "name": "VIP", "password": "secure-password-123"})
+    assert reg.status_code == 201
+    vip_id = reg.json()["id"]
+
+    plan_counter = {"n": 0}
+    sub_counter = {"n": 0}
+    sub_state = {}
+    cancelled_subs = []
+
+    class FakeResponse:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    def fake_post(url, **kwargs):
+        if url == "https://api.razorpay.com/v1/plans":
+            plan_counter["n"] += 1
+            return FakeResponse(200, {"id": f"plan_vip_{plan_counter['n']}"})
+        if url == "https://api.razorpay.com/v1/subscriptions":
+            sub_counter["n"] += 1
+            sub_id = f"sub_vip_{sub_counter['n']}"
+            body = kwargs["json"]
+            short_url = f"https://rzp.io/i/{sub_id}"
+            sub_state[sub_id] = {
+                "id": sub_id,
+                "status": "created",
+                "plan_id": body["plan_id"],
+                "short_url": short_url,
+                "created_at": 100 * sub_counter["n"],
+                "notes": body.get("notes") or {},
+            }
+            return FakeResponse(200, {"id": sub_id, "short_url": short_url, "status": "created", "plan_id": body["plan_id"]})
+        if url.endswith("/cancel"):
+            cancelled_subs.append(url)
+            return FakeResponse(200, {"status": "cancelled"})
+        raise AssertionError(f"Unexpected POST URL: {url}")
+
+    def fake_get(url, **kwargs):
+        if url == "https://api.razorpay.com/v1/subscriptions":
+            return FakeResponse(200, {"items": list(sub_state.values())})
+        for sub_id, payload in sub_state.items():
+            if url == f"https://api.razorpay.com/v1/subscriptions/{sub_id}":
+                return FakeResponse(200, payload)
+        raise AssertionError(f"Unexpected GET URL: {url}")
+
+    def fake_patch(url, **kwargs):
+        return FakeResponse(400, {"error": {"description": "Plan change not supported"}})
+
+    monkeypatch.setattr("services.api.admin.httpx.post", fake_post)
+    monkeypatch.setattr("services.api.billing.httpx.post", fake_post)
+    monkeypatch.setattr("services.api.billing.httpx.get", fake_get)
+    monkeypatch.setattr("services.api.billing.httpx.patch", fake_patch)
+
+    # Admin creates custom plan v1 (3000 INR) -> VIP starts checkout (leaves sub_vip_1 created)
+    assert client.post("/api/v1/auth/login", json={"email": "owner@example.com", "password": "secure-password-123"}).status_code == 200
+    assert client.put(
+        f"/api/v1/admin/users/{vip_id}/custom-plan",
+        json={"name": "VIP Custom", "amount": 3000, "currency": "INR", "interval": "month", "interval_count": 1, "bots": 5, "documents": 50, "tokens": 5000000},
+    ).status_code == 200
+
+    assert client.post("/api/v1/auth/login", json={"email": "vip@example.com", "password": "secure-password-123"}).status_code == 200
+    c1 = client.post("/api/v1/billing/checkout", json={"plan": "custom"})
+    assert c1.status_code == 200 and c1.json()["subscription_id"] == "sub_vip_1"
+
+    # Admin edits custom plan amount to 1999 INR (creates plan_vip_2)
+    assert client.post("/api/v1/auth/login", json={"email": "owner@example.com", "password": "secure-password-123"}).status_code == 200
+    assert client.put(
+        f"/api/v1/admin/users/{vip_id}/custom-plan",
+        json={"name": "VIP Custom", "amount": 1999, "currency": "INR", "interval": "month", "interval_count": 1, "bots": 5, "documents": 50, "tokens": 5000000},
+    ).status_code == 200
+
+    # VIP subscribes again -> must create sub_vip_2 (plan_vip_2), NOT reuse sub_vip_1 (plan_vip_1)
+    assert client.post("/api/v1/auth/login", json={"email": "vip@example.com", "password": "secure-password-123"}).status_code == 200
+    c2 = client.post("/api/v1/billing/checkout", json={"plan": "custom"})
+    assert c2.status_code == 200
+    assert c2.json()["subscription_id"] == "sub_vip_2"
+    assert c2.json()["url"] == "https://rzp.io/i/sub_vip_2"
+    assert sub_state["sub_vip_2"]["plan_id"] == "plan_vip_2"
+
+    # Simulate sub_vip_2 becoming active, then admin editing custom plan AGAIN to 2499 INR (plan_vip_3)
+    sub_state["sub_vip_2"]["status"] = "active"
+    sub_state["sub_vip_2"]["paid_count"] = 1
+    assert client.post("/api/v1/billing/status", json={}).json()["status"] == "active"
+
+    assert client.post("/api/v1/auth/login", json={"email": "owner@example.com", "password": "secure-password-123"}).status_code == 200
+    assert client.put(
+        f"/api/v1/admin/users/{vip_id}/custom-plan",
+        json={"name": "VIP Custom", "amount": 2499, "currency": "INR", "interval": "month", "interval_count": 1, "bots": 5, "documents": 50, "tokens": 5000000},
+    ).status_code == 200
+
+    assert client.post("/api/v1/auth/login", json={"email": "vip@example.com", "password": "secure-password-123"}).status_code == 200
+    c3 = client.post("/api/v1/billing/checkout", json={"plan": "custom"})
+    assert c3.status_code == 200
+    assert c3.json()["subscription_id"] == "sub_vip_3"
+
+    # Polling status while sub_vip_3 is still 'created' must NOT revert user back to active sub_vip_2!
+    poll = client.post("/api/v1/billing/status", json={})
+    assert poll.status_code == 200
+    assert poll.json()["status"] == "created"
+    assert poll.json()["plan_id"] == "plan_vip_3"
+
+    # Once sub_vip_3 becomes active, sub_vip_2 is cancelled
+    sub_state["sub_vip_3"]["status"] = "active"
+    sub_state["sub_vip_3"]["paid_count"] = 1
+    final_status = client.post("/api/v1/billing/status", json={})
+    assert final_status.status_code == 200
+    assert final_status.json()["status"] == "active"
+    assert final_status.json()["plan_id"] == "plan_vip_3"
+    assert "https://api.razorpay.com/v1/subscriptions/sub_vip_2/cancel" in cancelled_subs
