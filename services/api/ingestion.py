@@ -220,7 +220,7 @@ def _format_price_text(raw_price, currency: str = '') -> str:
     except ValueError:
         pass
     symbols = {'USD': '$', 'INR': '₹', 'EUR': '€', 'GBP': '£'}
-    cur = (currency or '').strip().upper()
+    cur = str(currency or '').strip().upper()
     if cur in symbols:
         return f'{symbols[cur]}{amount_str}'[:32]
     if cur:
@@ -428,6 +428,21 @@ async def fetch_url_with_products(url: str, *, include_products: bool = False) -
 
 _DEFAULT_FETCH_URL_WITH_PRODUCTS = fetch_url_with_products
 
+def _clean_db_str(value, limit: int | None = None) -> str:
+    text = str(value or '').replace('\x00', '')
+    return text[:limit] if limit is not None else text
+
+
+def _clean_json_strings(obj):
+    if isinstance(obj, str):
+        return obj.replace('\x00', '')
+    if isinstance(obj, list):
+        return [_clean_json_strings(item) for item in obj]
+    if isinstance(obj, dict):
+        return {_clean_db_str(k): _clean_json_strings(v) for k, v in obj.items()}
+    return obj
+
+
 def eval_bot(db, bot_id):
     chunks = db.query(Chunk).filter_by(bot_id=bot_id).all()
     grounded, relevance, details = evaluate(chunks)
@@ -517,20 +532,23 @@ async def ingest(document_id):
                 if map_products and doc.source_type == 'url' and bot:
                     db.query(CatalogProduct).filter_by(document_id=doc.id).delete(synchronize_session=False)
                     for item in extracted_products[:max_catalog_products]:
+                        clean_title = _clean_db_str(item.get('title'), 160).strip()
+                        if not clean_title:
+                            continue
                         db.add(CatalogProduct(
                             bot_id=bot.id,
                             document_id=doc.id,
-                            external_id=str(item.get('external_id') or '')[:80],
-                            title=str(item.get('title') or '')[:160],
-                            price=str(item.get('price') or '')[:32],
-                            currency=str(item.get('currency') or '')[:10],
-                            availability=str(item.get('availability') or '')[:32],
-                            category=str(item.get('category') or '')[:80],
-                            variants=item.get('variants') or [],
-                            image_url=str(item.get('image_url') or '')[:500],
-                            product_url=str(item.get('product_url') or item.get('url') or '')[:500],
-                            description=str(item.get('description') or '')[:500],
-                            source_platform=str(item.get('source_platform') or (crawl_result or {}).get('platform') or 'website')[:32],
+                            external_id=_clean_db_str(item.get('external_id'), 80),
+                            title=clean_title,
+                            price=_clean_db_str(item.get('price'), 32),
+                            currency=_clean_db_str(item.get('currency'), 10),
+                            availability=_clean_db_str(item.get('availability'), 32),
+                            category=_clean_db_str(item.get('category'), 80),
+                            variants=_clean_json_strings(item.get('variants') or []),
+                            image_url=_clean_db_str(item.get('image_url'), 500),
+                            product_url=_clean_db_str(item.get('product_url') or item.get('url'), 500),
+                            description=_clean_db_str(item.get('description'), 500),
+                            source_platform=_clean_db_str(item.get('source_platform') or (crawl_result or {}).get('platform') or 'website', 32),
                             created_at=now(),
                             updated_at=now(),
                         ))
@@ -574,10 +592,14 @@ async def ingest(document_id):
                         'crawled_urls': [p['url'] for p in crawled_pages if isinstance(p, dict) and p.get('url')],
                     }
                 db.query(Chunk).filter_by(document_id=doc.id).delete()
-                db.add_all([Chunk(bot_id=doc.bot_id, document_id=doc.id, content=text, embedding=vector, embedding_model=model, ordinal=ordinal) for (ordinal, text), vector in zip(chunk_rows, vectors)])
-                doc.content, doc.chunk_count, doc.status = content, len(chunks), 'READY'
+                db.add_all([Chunk(bot_id=doc.bot_id, document_id=doc.id, content=_clean_db_str(text), embedding=vector, embedding_model=model, ordinal=ordinal) for (ordinal, text), vector in zip(chunk_rows, vectors)])
+                doc.content, doc.chunk_count, doc.status = _clean_db_str(content), len(chunks), 'READY'
                 db.flush()
-                eval_bot(db, doc.bot_id)
+                try:
+                    eval_bot(db, doc.bot_id)
+                except Exception:
+                    import logging
+                    logging.getLogger('agentforge').warning('Smoke evaluation failed for bot %s; chunks remain indexed.', doc.bot_id)
                 db.commit()
                 from .workflow import record_bot_log
                 record_bot_log(db,doc.bot_id,'worker',None,{'event_type':'knowledge_source','severity':'info','title':'Knowledge source indexed','details':{'document_id':doc.id,'name':doc.name,'chunks':len(chunks),'embedding_model':model}})
@@ -595,7 +617,7 @@ async def ingest(document_id):
         except Exception as error:
             if attempt == 2 or isinstance(error, ValueError):
                 import logging
-                logging.getLogger('agentforge').warning(
+                logging.getLogger('agentforge').exception(
                     'Document ingestion failed for %s (%s): %s',
                     document_id,
                     type(error).__name__,
@@ -608,9 +630,9 @@ async def ingest(document_id):
                 elif isinstance(error, httpx.ConnectError):
                     err_msg = 'Could not connect to this URL from the server. Check the domain and TLS/network access.'
                 elif isinstance(error, httpx.HTTPStatusError):
-                    err_msg = f'Website returned HTTP {error.response.status_code} and could not be crawled.'
+                    err_msg = f'External service returned HTTP {error.response.status_code} during indexing.'
                 else:
-                    err_msg = 'Ingestion failed. Check the URL or file and retry.'
+                    err_msg = f'Ingestion failed ({type(error).__name__}): {str(error)[:180] or "Check the URL or server logs and retry."}'
                 with Session() as db:
                     doc = db.get(Document, document_id)
                     if doc:

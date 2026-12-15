@@ -52,12 +52,27 @@ def _is_heading_line(line):
         return stripped
     return None
 
-def _split_long_block(block, max_words, overlap):
+def _split_by_chars(text, max_chars=12000):
+    text = (text or '').strip()
+    if not text:
+        return []
+    if len(text) <= max_chars:
+        return [text]
+    return [text[i:i + max_chars].strip() for i in range(0, len(text), max_chars) if text[i:i + max_chars].strip()]
+
+
+def _split_long_block(block, max_words, overlap, max_chars=12000):
     tokens = block.split()
-    if len(tokens) <= max_words:
+    if len(tokens) <= max_words and len(block) <= max_chars:
         return [block]
     step = max(1, max_words - min(overlap, max_words // 2))
-    return [' '.join(tokens[i:i + max_words]) for i in range(0, len(tokens), step) if tokens[i:i + max_words]]
+    out = []
+    for i in range(0, len(tokens), step):
+        piece = ' '.join(tokens[i:i + max_words])
+        if piece:
+            out.extend(_split_by_chars(piece, max_chars=max_chars))
+    return out
+
 
 def _format_chunk_prefix(page, section):
     parts = [p for p in (page, f'Section: {section}' if section else '') if p]
@@ -68,11 +83,10 @@ def chunk_text(text, size=512, overlap=77):
     if not text:
         return []
     tokens = text.split()
-    if '\n' not in text or len(tokens) <= size:
+    if '\n' not in text or (len(tokens) <= size and len(text) <= 12000):
         if '\n' in text:
             return [text]
-        step = max(1, size - min(overlap, max(0, size - 1)))
-        return [' '.join(tokens[i:i + size]) for i in range(0, len(tokens), step) if tokens[i:i + size]]
+        return _split_long_block(text, size, overlap, max_chars=12000)
 
     normalized = text.replace('\r\n', '\n')
     segments = []
@@ -113,7 +127,7 @@ def chunk_text(text, size=512, overlap=77):
     content_budget = max(32, size - 20)
     expanded = []
     for page, section, block in segments:
-        for piece in _split_long_block(block, content_budget, overlap):
+        for piece in _split_long_block(block, content_budget, overlap, max_chars=12000):
             expanded.append((page, section, piece))
 
     chunks = []

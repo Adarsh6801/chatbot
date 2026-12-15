@@ -20,19 +20,54 @@ def embedding_model():
     return 'local:feature-hash-256'
 
 async def embeddings(texts, model=None):
+    import asyncio
     model = model or embedding_model()
     if model.startswith('local:'): return [embed(t, DIMENSIONS) for t in texts]
     key = os.getenv('OPENAI_API_KEY')
     if not key: raise ValueError('OpenAI embeddings require OPENAI_API_KEY.')
+    if not texts:
+        return []
+    cleaned = [((t or '').replace('\x00', '').strip()[:12000] or ' ') for t in texts]
+    batches: list[list[str]] = []
+    cur_batch: list[str] = []
+    cur_chars = 0
+    for item in cleaned:
+        if cur_batch and (len(cur_batch) >= 32 or cur_chars + len(item) > 40000):
+            batches.append(cur_batch)
+            cur_batch = []
+            cur_chars = 0
+        cur_batch.append(item)
+        cur_chars += len(item)
+    if cur_batch:
+        batches.append(cur_batch)
+
     result = []
     async with httpx.AsyncClient(timeout=60) as client:
-        for start in range(0, len(texts), 64):
-            response = await client.post('https://api.openai.com/v1/embeddings', headers={'Authorization': 'Bearer ' + key}, json={'model': model.split(':', 1)[1], 'input': texts[start:start+64], 'dimensions': DIMENSIONS})
-            response.raise_for_status()
-            batch = sorted(response.json()['data'], key=lambda row: row['index'])
-            vectors = [row['embedding'] for row in batch]
-            if any(len(v) != DIMENSIONS for v in vectors): raise ValueError('Embedding provider returned unexpected dimensions.')
-            result.extend(vectors)
+        for batch_inputs in batches:
+            for retry in range(3):
+                response = await client.post(
+                    'https://api.openai.com/v1/embeddings',
+                    headers={'Authorization': 'Bearer ' + key},
+                    json={'model': model.split(':', 1)[1], 'input': batch_inputs, 'dimensions': DIMENSIONS},
+                )
+                if response.status_code in (429, 500, 502, 503, 504) and retry < 2:
+                    await asyncio.sleep(1.5 * (retry + 1))
+                    continue
+                if response.status_code >= 400:
+                    err_detail = ''
+                    try:
+                        err_detail = str(((response.json() or {}).get('error') or {}).get('message') or '').strip()
+                    except ValueError:
+                        pass
+                    if 400 <= response.status_code < 500 and response.status_code != 429:
+                        raise ValueError(f'Embedding provider error (HTTP {response.status_code}): {err_detail or "check OPENAI_API_KEY and EMBEDDING_MODEL"}')
+                    response.raise_for_status()
+                batch = sorted(response.json()['data'], key=lambda row: row['index'])
+                vectors = [row['embedding'] for row in batch]
+                if any(len(v) != DIMENSIONS for v in vectors):
+                    raise ValueError('Embedding provider returned unexpected dimensions.')
+                result.extend(vectors)
+                break
     return result
 
 async def hybrid_search(db, bot_id, query, extra_queries=None):

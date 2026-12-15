@@ -457,3 +457,51 @@ def test_crawler_surfaces_clear_http_error_on_blocked_url(owner, monkeypatch):
         assert doc.status == "FAILED"
         assert doc.chunk_count == 0
         assert "HTTP 403" in (doc.error or "")
+
+
+def test_crawler_handles_huge_pages_nul_bytes_and_openai_embedding_batches(owner, monkeypatch):
+    from services.api.rag import chunk_text
+    from services.api import providers
+
+    # 1. Long unbroken tokens/blocks must be split under 12000 chars so OpenAI embeddings never fail 8192-token limits
+    huge_unbroken = "https://cdn.example.com/item?" + ("a=1234567890&" * 1500)
+    chunks = chunk_text(huge_unbroken)
+    assert len(chunks) >= 2
+    assert all(len(c) <= 12000 for c in chunks)
+
+    # 2. Multi-batch OpenAI embeddings respect char/count limits and sanitize NUL bytes
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "openai")
+    batch_sizes = []
+
+    class FakeEmbedResp:
+        def __init__(self, count):
+            self.status_code = 200
+            self._payload = {"data": [{"index": i, "embedding": [0.1] * 256} for i in range(count)]}
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            pass
+
+    class FakeEmbedClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            inputs = json["input"]
+            assert all("\x00" not in item for item in inputs)
+            batch_sizes.append(len(inputs))
+            return FakeEmbedResp(len(inputs))
+
+    monkeypatch.setattr(providers.httpx, "AsyncClient", FakeEmbedClient)
+    vecs = asyncio.run(providers.embeddings(["hello\x00world"] * 40, "openai:text-embedding-3-small"))
+    assert len(vecs) == 40
+    assert batch_sizes == [32, 8]
