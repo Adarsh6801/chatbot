@@ -1,9 +1,21 @@
 'use client';
 import {useEffect, useRef, useState} from 'react';
-import {ArrowUp, ExternalLink, FileText, MessageCircle, Phone, RotateCcw, ShoppingBag, Sparkles} from 'lucide-react';
-import {API, ChatMessage, streamChat} from '@/lib/api';
+import {ArrowUp, ExternalLink, FileText, Globe, MessageCircle, Phone, RotateCcw, ShoppingBag, Sparkles} from 'lucide-react';
+import {API, CHAT_LANGUAGE_OPTIONS, ChatMessage, LanguageConfig, streamChat} from '@/lib/api';
 import {useSiteBranding} from '@/components/SiteBranding';
 import '@/components/chat-templates.css';
+
+const URDU_RTL_RE = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const CHAT_PLACEHOLDERS: Record<string, string> = {
+  en: 'Ask a question…',
+  hi: 'अपना सवाल पूछें… (Hindi / Hinglish)',
+  bn: 'আপনার প্রশ্ন লিখুন… (Bengali / Benglish)',
+  te: 'మీ ప్రశ్న అడగండి… (Telugu / Tenglish)',
+  ta: 'உங்கள் கேள்வியைக் கேளுங்கள்… (Tamil / Tanglish)',
+  ur: 'اپنا سوال پوچھیں… (Urdu / Roman Urdu)',
+  ml: 'നിങ്ങളുടെ ചോദ്യം ചോദിക്കൂ… (Malayalam / Manglish)',
+  kn: 'ನಿಮ್ಮ ಪ್ರಶ್ನೆ ಕೇಳಿ… (Kannada / Kanglish)',
+};
 
 export default function Chat({
   publicKey,
@@ -21,6 +33,7 @@ export default function Chat({
   starterPrompts,
   personaConfig,
   pageContext,
+  languageConfig,
 }:{
   publicKey:string;
   name:string;
@@ -37,8 +50,13 @@ export default function Chat({
   starterPrompts?:string[];
   personaConfig?:any;
   pageContext?:{page?:string;plan?:string;note?:string};
+  languageConfig?:LanguageConfig;
 }) {
   const [messages,setMessages] = useState<ChatMessage[]>([]), [input,setInput] = useState(''), [busy,setBusy] = useState(false), [error,setError] = useState(''), [chatReady,setChatReady] = useState(!publicView), [logoFailed,setLogoFailed] = useState(false);
+  const [selectedLang,setSelectedLang] = useState<string>('');
+  const enabledLangs = (languageConfig?.enabled && Array.isArray(languageConfig.languages) && languageConfig.languages.length > 0)
+    ? CHAT_LANGUAGE_OPTIONS.filter(l => languageConfig.languages.includes(l.id))
+    : [];
   const {name: siteName} = useSiteBranding();
   const conversation = useRef<string|null>(null), visitor = useRef(''), end = useRef<HTMLDivElement>(null);
   const identity = useRef({userId, userName});
@@ -76,12 +94,12 @@ export default function Chat({
         if (kind === 'error') throw new Error(data.message);
         if (kind === 'meta') {conversation.current=data.conversation_id;localStorage.removeItem(newSessionKey.current);}
         if (kind === 'done') onDone?.(data);
-        setMessages(old => old.map((m,i) => i === old.length-1 ? {...m,...(kind === 'token' ? {content:m.content+data.text} : kind === 'meta' ? {citations:data.citations,confidence:data.confidence} : kind === 'done' ? {model:data.model} : {})} : m));
+        setMessages(old => old.map((m,i) => i === old.length-1 ? {...m,...(kind === 'token' ? {content:m.content+data.text} : kind === 'meta' ? {citations:data.citations,confidence:data.confidence} : kind === 'done' ? {model:data.model,abstained:Boolean(data.abstained)} : {})} : m));
       };
       if (customSend) {
         await customSend(text, visitor.current, conversation.current, onStreamEvent);
       } else {
-        await streamChat(publicKey,text,visitor.current,conversation.current,onStreamEvent,publicView,identity.current.userId,identity.current.userName,runtimePageContext.current);
+        await streamChat(publicKey,text,visitor.current,conversation.current,onStreamEvent,publicView,identity.current.userId,identity.current.userName,runtimePageContext.current,selectedLang || undefined);
       }
     } catch (err) {setError((err as Error).message);} finally {setBusy(false);}
   }
@@ -96,9 +114,10 @@ export default function Chat({
   const whatsappDigits = String(personaConfig?.whatsapp_number || '').replace(/[^0-9]/g, '');
   const callPhone = String(personaConfig?.call_phone || '').trim();
 
+  const inputIsRtl = selectedLang === 'ur' || URDU_RTL_RE.test(input);
   const chatStyle = {'--agent-color':theme?.accent_color||color,'--chat-surface':theme?.surface_color||'#ffffff','--chat-ink':theme?.text_color||'#252b25','--chat-muted':theme?.muted_color||'#858b80','--chat-radius':`${theme?.corner_radius||16}px`} as React.CSSProperties;
   return <div className={`chat template-${theme?.layout||'classic'}`} style={chatStyle}>
-    {theme?.show_header!==false&&<div className="chat-top"><div className="agent-avatar">{theme?.show_avatar===false?null:logo && !logoFailed?<img src={logo} alt={name+' logo'} width={37} height={37} onError={() => setLogoFailed(true)}/>:<Sparkles size={20}/>}</div><div><strong>{name}</strong>{theme?.show_header_subtitle!==false&&<span><i/> {theme?.header_subtitle||'Grounded in your knowledge'}</span>}</div>{(whatsappDigits || callPhone) && <div className="chat-handoff-pills">{whatsappDigits && <a className="chat-handoff-pill whatsapp" href={`https://wa.me/${whatsappDigits}`} target="_blank" rel="noreferrer"><MessageCircle size={12}/>WhatsApp</a>}{callPhone && <a className="chat-handoff-pill" href={`tel:${callPhone}`}><Phone size={12}/>Call</a>}</div>}{theme?.show_new_chat!==false&&<button className="icon-button chat-new-session" title="Start a new conversation" aria-label="Start a new conversation" onClick={() => {if(preview)return;setMessages([]); conversation.current=null; setError(''); if (publicView) localStorage.setItem(newSessionKey.current, '1');}} disabled={busy||preview}><RotateCcw size={15}/>New chat</button>}</div>}
+    {theme?.show_header!==false&&<div className="chat-top"><div className="agent-avatar">{theme?.show_avatar===false?null:logo && !logoFailed?<img src={logo} alt={name+' logo'} width={37} height={37} onError={() => setLogoFailed(true)}/>:<Sparkles size={20}/>}</div><div><strong>{name}</strong>{theme?.show_header_subtitle!==false&&<span><i/> {theme?.header_subtitle||'Grounded in your knowledge'}</span>}</div>{enabledLangs.length > 0 && <label className="chat-lang-select" title="Choose preferred language"><Globe size={12}/><select aria-label="Preferred language" value={selectedLang} onChange={e => setSelectedLang(e.target.value)}><option value="">Auto</option>{enabledLangs.map(lang => <option key={lang.id} value={lang.id}>{lang.nativeName}</option>)}</select></label>}{(whatsappDigits || callPhone) && <div className="chat-handoff-pills">{whatsappDigits && <a className="chat-handoff-pill whatsapp" href={`https://wa.me/${whatsappDigits}`} target="_blank" rel="noreferrer"><MessageCircle size={12}/>WhatsApp</a>}{callPhone && <a className="chat-handoff-pill" href={`tel:${callPhone}`}><Phone size={12}/>Call</a>}</div>}{theme?.show_new_chat!==false&&<button className="icon-button chat-new-session" title="Start a new conversation" aria-label="Start a new conversation" onClick={() => {if(preview)return;setMessages([]); conversation.current=null; setError(''); if (publicView) localStorage.setItem(newSessionKey.current, '1');}} disabled={busy||preview}><RotateCcw size={15}/>New chat</button>}</div>}
     {portfolio?.enabled && (portfolio.headline || portfolio.availability || (portfolio.skills && portfolio.skills.length > 0)) && (
       <div className="chat-portfolio-card">
         <div className="chat-portfolio-top">
@@ -124,14 +143,15 @@ export default function Chat({
       {messages.map((m,i) => {
         const isThinking = m.role === 'assistant' && !m.content && busy && i === messages.length - 1;
         const hasInlineCitation = /\[\d+\]/.test(m.content || '');
-        const looksUncertain = /\b(i do not know|i don't know|do not mention|does not mention|not mentioned in the provided|not covered in the provided)\b/i.test(m.content || '');
+        const looksUncertain = Boolean(m.abstained) || /\b(i do not know|i don't know|do not mention|does not mention|not mentioned in the provided|not covered in the provided)\b/i.test(m.content || '');
         const showCitations = theme?.show_citations!==false && m.citations && m.citations.length>0 && m.content && (hasInlineCitation || !looksUncertain);
-        return <div className={`message ${m.role}`} key={i}>{m.role==='assistant' && <small><Sparkles size={12}/> {name}</small>}<div className="message-body">{m.content || (isThinking ? <span className="chat-typing" role="status" aria-label={`${name} is thinking`}><span className="chat-typing-dots" aria-hidden="true"><i/><i/><i/></span><span>Thinking…</span></span> : 'No response received.')}</div>{showCitations && <details className="citations"><summary><FileText size={12}/> {m.citations!.length} sources · {Math.round((m.confidence||0)*100)}% retrieval confidence</summary>{m.citations!.map(c => <div key={c.index}><strong>[{c.index}] {c.source}</strong><p>{c.excerpt}</p></div>)}</details>}</div>;
+        const msgIsRtl = URDU_RTL_RE.test(m.content || '');
+        return <div className={`message ${m.role}`} key={i}>{m.role==='assistant' && <small><Sparkles size={12}/> {name}</small>}<div className="message-body" dir={msgIsRtl ? 'rtl' : undefined} style={msgIsRtl ? {textAlign:'right'} : undefined}>{m.content || (isThinking ? <span className="chat-typing" role="status" aria-label={`${name} is thinking`}><span className="chat-typing-dots" aria-hidden="true"><i/><i/><i/></span><span>Thinking…</span></span> : 'No response received.')}</div>{showCitations && <details className="citations"><summary><FileText size={12}/> {m.citations!.length} sources · {Math.round((m.confidence||0)*100)}% retrieval confidence</summary>{m.citations!.map(c => <div key={c.index}><strong>[{c.index}] {c.source}</strong><p>{c.excerpt}</p></div>)}</details>}</div>;
       })}
       <div ref={end}/>
     </div>
     {error && <div className="error" role="alert">{error}</div>}
-    <form className="chat-input" onSubmit={e => {e.preventDefault(); send(input);}}><input aria-label="Your question" placeholder={chatReady ? "Ask a question…" : "Restoring your conversation…"} value={input} onChange={e=>setInput(e.target.value)} maxLength={4000} disabled={!chatReady||preview}/><button aria-label="Send message" disabled={preview||!chatReady || busy || !input.trim()}><ArrowUp size={19}/></button></form>
+    <form className="chat-input" onSubmit={e => {e.preventDefault(); send(input);}}><input aria-label="Your question" dir={inputIsRtl ? 'rtl' : undefined} placeholder={chatReady ? (CHAT_PLACEHOLDERS[selectedLang] || "Ask a question…") : "Restoring your conversation…"} value={input} onChange={e=>setInput(e.target.value)} maxLength={4000} disabled={!chatReady||preview}/><button aria-label="Send message" disabled={preview||!chatReady || busy || !input.trim()}><ArrowUp size={19}/></button></form>
     {theme?.show_footer!==false&&<div className="chat-footer">Powered by <strong>{siteName}</strong> <span>·</span> {theme?.footer_text||'Answers include source evidence'}</div>}
   </div>;
 }

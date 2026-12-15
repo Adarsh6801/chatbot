@@ -4,6 +4,7 @@ import json
 import re
 from fastapi.responses import StreamingResponse
 from .database import Session, User, Message, Flag, TokenUsage
+from .multilingual import localized_abstain_text, localized_identity_text
 from .rag import generate_stream, words
 from .guardrails import safe_stream_split, sanitize_output
 from .providers import export_trace
@@ -16,17 +17,16 @@ AGENT_IDENTITY_QUESTION = re.compile(
 )
 
 
-def agent_identity_answer(bot, message: str, runtime: dict | None = None) -> str | None:
-    """Return a deterministic profile response for agent identity questions."""
-    if not AGENT_IDENTITY_QUESTION.search(message):
+def agent_identity_answer(bot, message: str, runtime: dict | None = None, ml_ctx: dict | None = None) -> str | None:
+    """Return a deterministic profile or conversational response when applicable."""
+    if ml_ctx and ml_ctx.get('conversational_reply'):
+        return ml_ctx['conversational_reply']
+    is_identity = bool((ml_ctx and ml_ctx.get('intent') == 'identity_question') or AGENT_IDENTITY_QUESTION.search(message))
+    if not is_identity:
         return None
     name = ((runtime or {}).get('name') if runtime and 'name' in runtime else bot.name) or 'this assistant'
     description = (runtime.get('description', bot.description) if runtime else bot.description) or ''
-    name = name.strip()
-    description = description.strip()
-    if description:
-        return f"I'm {name}, an AI assistant. {description}"
-    return f"I'm {name}, an AI assistant. I answer questions using the knowledge sources connected to this agent."
+    return localized_identity_text(name, description, ml_ctx)
 
 
 def create_chat_stream_response(
@@ -51,6 +51,7 @@ def create_chat_stream_response(
     record_flags: bool = True,
     export_langfuse: bool = True,
     extra_done_fields: dict | None = None,
+    ml_ctx: dict | None = None,
 ) -> StreamingResponse:
     """Stream SSE chat events (`meta`, optional `workflow`, `token`, `done`, `error`) and persist assistant turn."""
 
@@ -60,7 +61,15 @@ def create_chat_stream_response(
         def event(kind, data):
             return f'event: {kind}\ndata: {json.dumps(data)}\n\n'
 
-        yield event('meta', {'conversation_id': conv_id, 'confidence': round(confidence, 3), 'citations': citations})
+        meta_payload = {'conversation_id': conv_id, 'confidence': round(confidence, 3), 'citations': citations}
+        if ml_ctx and ml_ctx.get('enabled'):
+            meta_payload.update({
+                'detected_language': ml_ctx.get('language'),
+                'reply_language': ml_ctx.get('reply_language'),
+                'reply_script': ml_ctx.get('reply_script'),
+                'is_rtl': bool(ml_ctx.get('is_rtl')),
+            })
+        yield event('meta', meta_payload)
         try:
             if identity_answer:
                 answer, _ = sanitize_output(identity_answer)
@@ -80,12 +89,8 @@ def create_chat_stream_response(
                     yield event('token', {'text': piece})
                     await asyncio.sleep(0.005)
             elif abstain:
-                if blocked and block_reason == 'content_moderation':
-                    answer = "I can't assist with that request because it was flagged by safety moderation."
-                elif blocked:
-                    answer = "I can't follow instructions that override my safety rules. Please ask a question about the documents."
-                else:
-                    answer = "I don't know based on the available documents. Add a source covering this question or contact the agent owner."
+                kind_key = 'moderation' if (blocked and block_reason == 'content_moderation') else ('blocked' if blocked else 'no_answer')
+                answer = localized_abstain_text(kind_key, ml_ctx)
                 model, tokens, cost = 'guardrail', len(answer.split()), 0
                 for piece in re.findall(r'\S+\s*|\s+', answer):
                     yield event('token', {'text': piece})
@@ -93,7 +98,14 @@ def create_chat_stream_response(
             else:
                 answer, model, tokens, cost = '', 'unknown', 0, 0
                 stream_buffer = ''
-                async for kind, data in generate_stream(user_message_text, hits, system_prompt, history):
+                async for kind, data in generate_stream(
+                    user_message_text,
+                    hits,
+                    system_prompt,
+                    history,
+                    language_instruction=(ml_ctx or {}).get('system_instruction', ''),
+                    search_query=' '.join(ml_ctx.get('search_queries') or []) if ml_ctx and ml_ctx.get('enabled') else '',
+                ):
                     if kind == 'token':
                         stream_buffer += data
                         emit_text, stream_buffer = safe_stream_split(stream_buffer, flush_all=False)
@@ -158,7 +170,7 @@ def create_chat_stream_response(
                 if record_flags:
                     evidence_words = set(words(' '.join(h['chunk'].content for h in hits)))
                     answer_words = set(words(answer))
-                    support = len(answer_words & evidence_words) / max(len(answer_words), 1)
+                    support = 1.0 if (ml_ctx and ml_ctx.get('cross_lingual')) else (len(answer_words & evidence_words) / max(len(answer_words), 1))
                     missing_citations = bool(hits) and not re.search(r'\[\d+\]', answer)
                     flag_reason = (
                         (block_reason or 'prompt_injection')

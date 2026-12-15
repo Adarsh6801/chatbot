@@ -12,7 +12,8 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 from xml.etree import ElementTree
 import httpx
-from .database import Bot, Session, Document, Chunk, EvalRun
+from .database import Bot, CatalogProduct, Session, Document, Chunk, EvalRun, User, now
+from .plan_catalog import get_user_plan_limits
 from .rag import chunk_text, embed, evaluate, summarize_document_outline
 
 MAX_BYTES = 10 * 1024 * 1024
@@ -160,42 +161,11 @@ def parse_file(name, raw):
     raise ValueError('Supported formats: PDF, DOCX, TXT, and Markdown.')
 
 async def _fetch_public_bytes(url: str, allowed_types: tuple[str, ...] = ('text/html', 'text/plain')) -> tuple[bytes, str]:
-    """Pin public DNS results to prevent redirects and DNS rebinding into private networks."""
-    parsed = urlparse(url)
-    if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
-        raise ValueError('Enter a public HTTP or HTTPS URL.')
-    if parsed.port not in (None, 80, 443):
-        raise ValueError('Only standard HTTP and HTTPS ports are allowed.')
-    host = parsed.hostname.encode('idna').decode()
-    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-    addresses = await asyncio.to_thread(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
-    ips = [item[4][0] for item in addresses]
-    if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
-        raise ValueError('Private, loopback, and reserved network URLs are not allowed.')
-    # Connect to the validated numeric address; TLS still uses the original server name.
-    ip = ips[0]
-    numeric_host = f'[{ip}]' if ':' in ip else ip
-    path = parsed.path or '/'
-    target = f'{parsed.scheme}://{numeric_host}{path}' + ('?' + parsed.query if parsed.query else '')
-    async with httpx.AsyncClient(timeout=20, follow_redirects=False, trust_env=False) as client:
-        async with client.stream(
-            'GET',
-            target,
-            headers={'Host': host, 'User-Agent': 'AgentForge/1.0'},
-            extensions={'sni_hostname': host},
-        ) as response:
-            if response.is_redirect:
-                raise ValueError('Use the final URL; redirects are not followed for security.')
-            response.raise_for_status()
-            ctype = response.headers.get('content-type', '').lower()
-            if not any(kind in ctype for kind in allowed_types):
-                raise ValueError('The URL returned an unsupported content type.')
-            raw = bytearray()
-            async for block in response.aiter_bytes():
-                raw.extend(block)
-                if len(raw) > MAX_BYTES:
-                    raise ValueError('Website content exceeds 10 MB.')
-    return bytes(raw), ctype
+    """Pin public DNS results and follow redirects safely without touching private networks."""
+    from .crawler import fetch_public_bytes_safe
+
+    raw, ctype, _ = await fetch_public_bytes_safe(url, allowed_types, max_redirects=5, timeout=20.0)
+    return raw, ctype
 
 
 def _html_to_text(raw_html: str) -> str:
@@ -444,6 +414,9 @@ async def fetch_url_with_products(url: str, *, include_products: bool = False) -
             cleaned_text = f'{cleaned_text}\n\n{catalog_text}'.strip() if cleaned_text else catalog_text
     return cleaned_text, products
 
+
+_DEFAULT_FETCH_URL_WITH_PRODUCTS = fetch_url_with_products
+
 def eval_bot(db, bot_id):
     chunks = db.query(Chunk).filter_by(bot_id=bot_id).all()
     grounded, relevance, details = evaluate(chunks)
@@ -464,20 +437,56 @@ async def ingest(document_id):
                 doc.error = None
                 db.commit()
                 bot = db.get(Bot, doc.bot_id)
-                is_ecom = bool(
-                    bot and ((bot.widget_config or {}).get('persona') or {}).get('persona_id') == 'ecommerce'
-                )
+                owner = db.get(User, bot.user_id) if bot else None
+                limits = get_user_plan_limits(db, owner) if owner else {'crawl_pages': 5, 'catalog_products': 10}
+                persona_id = ((bot.widget_config or {}).get('persona') or {}).get('persona_id', '') if bot else ''
+                existing_meta = dict(doc.crawl_meta or {})
+                if isinstance(existing_meta.get('map_products'), bool):
+                    map_products = bool(existing_meta['map_products'])
+                else:
+                    map_products = persona_id in ('ecommerce', 'product')
+                crawl_site = bool(existing_meta.get('crawl_site', True))
+                max_crawl_pages = max(1, int(limits.get('crawl_pages') or 5))
+                max_catalog_products = max(0, int(limits.get('catalog_products') if limits.get('catalog_products') is not None else 10))
+                if not crawl_site:
+                    max_crawl_pages = 1
+
                 extracted_products: list[dict] = []
+                crawl_result: dict | None = None
                 if doc.source_type == 'url':
-                    content, extracted_products = await fetch_url_with_products(
-                        doc.source_uri,
-                        include_products=is_ecom,
-                    )
+                    if fetch_url is not _DEFAULT_FETCH_URL or fetch_url_with_products is not _DEFAULT_FETCH_URL_WITH_PRODUCTS:
+                        content, extracted_products = await fetch_url_with_products(
+                            doc.source_uri,
+                            include_products=map_products,
+                        )
+                    else:
+                        from .crawler import crawl_website
+
+                        def update_crawl_progress(progress_payload: dict):
+                            try:
+                                with Session() as pdb:
+                                    pdoc = pdb.get(Document, document_id)
+                                    if pdoc:
+                                        pdoc.crawl_meta = {**dict(pdoc.crawl_meta or {}), **progress_payload, 'crawl_site': crawl_site, 'map_products': map_products}
+                                        pdb.commit()
+                            except Exception:
+                                pass
+
+                        crawl_result = await crawl_website(
+                            doc.source_uri,
+                            max_pages=max_crawl_pages,
+                            map_products=map_products,
+                            max_products=max_catalog_products,
+                            progress_cb=update_crawl_progress,
+                        )
+                        content = crawl_result['text']
+                        extracted_products = crawl_result['products']
                 else:
                     content = doc.content
                 if not content.strip(): raise ValueError('No readable text found. Scanned PDFs need OCR before upload.')
                 chunks = chunk_text(content)
-                if len(chunks) > 1000: raise ValueError('Document exceeds 1000 chunks.')
+                chunk_cap = min(10000, max(1000, max_crawl_pages * 35))
+                if len(chunks) > chunk_cap: raise ValueError(f'Document exceeds {chunk_cap} chunks.')
                 chunk_rows = list(enumerate(chunks))
                 if len(chunks) >= 4:
                     summary_text = await summarize_document_outline(doc.name, content, chunks)
@@ -491,19 +500,63 @@ async def ingest(document_id):
                 doc = db.get(Document, document_id)
                 if not doc: return
                 bot = db.get(Bot, doc.bot_id)
-                if is_ecom and extracted_products and bot:
+                if map_products and doc.source_type == 'url' and bot:
+                    db.query(CatalogProduct).filter_by(document_id=doc.id).delete(synchronize_session=False)
+                    for item in extracted_products[:max_catalog_products]:
+                        db.add(CatalogProduct(
+                            bot_id=bot.id,
+                            document_id=doc.id,
+                            external_id=str(item.get('external_id') or '')[:80],
+                            title=str(item.get('title') or '')[:160],
+                            price=str(item.get('price') or '')[:32],
+                            currency=str(item.get('currency') or '')[:10],
+                            availability=str(item.get('availability') or '')[:32],
+                            category=str(item.get('category') or '')[:80],
+                            variants=item.get('variants') or [],
+                            image_url=str(item.get('image_url') or '')[:500],
+                            product_url=str(item.get('product_url') or item.get('url') or '')[:500],
+                            description=str(item.get('description') or '')[:500],
+                            source_platform=str(item.get('source_platform') or (crawl_result or {}).get('platform') or 'website')[:32],
+                            created_at=now(),
+                            updated_at=now(),
+                        ))
+                if map_products and extracted_products and bot:
                     widget_cfg = dict(bot.widget_config or {})
                     persona_cfg = dict(widget_cfg.get('persona') or {})
                     if not persona_cfg.get('showcase_cards'):
                         from .personas import normalize_persona_config
 
-                        persona_cfg['showcase_cards'] = extracted_products[:4]
+                        persona_cfg['showcase_cards'] = [
+                            {
+                                'title': str(p.get('title') or '')[:80],
+                                'price': str(p.get('price') or '')[:32],
+                                'badge': str(p.get('badge') or 'Featured')[:24],
+                                'description': str(p.get('description') or '')[:140],
+                                'image_url': str(p.get('image_url') or '')[:500],
+                                'url': str(p.get('product_url') or p.get('url') or '')[:500],
+                            }
+                            for p in extracted_products[:4]
+                        ]
                         widget_cfg['persona'] = normalize_persona_config(persona_cfg)
                         bot.widget_config = widget_cfg
                         if not bot.published and isinstance(bot.published_config, dict):
                             snap = dict(bot.published_config)
                             snap['widget_config'] = widget_cfg
                             bot.published_config = snap
+                if crawl_result is not None:
+                    doc.crawl_meta = {
+                        'crawl_site': crawl_site,
+                        'map_products': map_products,
+                        'phase': 'ready',
+                        'platform': crawl_result.get('platform', 'website'),
+                        'final_url': crawl_result.get('final_url', doc.source_uri),
+                        'pages_crawled': crawl_result.get('pages_crawled', 1),
+                        'crawl_limit': max_crawl_pages,
+                        'discovered_urls': crawl_result.get('discovered_urls', 1),
+                        'products_mapped': len(extracted_products) if map_products else 0,
+                        'product_limit': max_catalog_products if map_products else 0,
+                        'crawled_pages': crawl_result.get('crawled_pages', []),
+                    }
                 db.query(Chunk).filter_by(document_id=doc.id).delete()
                 db.add_all([Chunk(bot_id=doc.bot_id, document_id=doc.id, content=text, embedding=vector, embedding_model=model, ordinal=ordinal) for (ordinal, text), vector in zip(chunk_rows, vectors)])
                 doc.content, doc.chunk_count, doc.status = content, len(chunks), 'READY'

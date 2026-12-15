@@ -49,3 +49,5 @@
 .chat-showcase-actions{display:flex;align-items:center;gap:6px;margin-top:4px}
 .chat-showcase-actions button{padding:5px 9px;border-radius:7px;background:var(--agent-color);color:#1d2618;font-size:11px;font-weight:700}
 .chat-showcase-actions a{display:inline-flex;align-items:center;gap:3px;padding:5px 8px;border-radius:7px;border:1px solid color-mix(in srgb,var(--chat-ink) 16%,var(--chat-surface));font-size:11px;color:var(--chat-ink)}
+.chat-lang-select{display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:999px;border:1px solid color-mix(in srgb,var(--chat-ink) 16%,var(--chat-surface));background:var(--chat-surface);color:var(--chat-ink);font-size:11px}
+.chat-lang-select select{border:0;background:transparent;color:inherit;font-size:11px;outline:none;cursor:pointer;padding:0;margin:0;width:auto}

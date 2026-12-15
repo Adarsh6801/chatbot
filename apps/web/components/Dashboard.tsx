@@ -20,13 +20,16 @@ import {
   HelpCircle,
   KeyRound,
   LayoutDashboard,
+  Loader2,
   LogOut,
   MessageSquare,
   MessageCircle,
   MoreHorizontal,
+  Package,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Scissors,
   Search,
   Settings2,
   ShieldCheck,
@@ -52,7 +55,7 @@ import { useDialogs } from "@/components/Dialogs";
 import AuthGate from "@/components/AuthGate";
 import "@/components/account.css";
 import "@/components/billing-polish.css";
-import { api, API, Bot, clearPendingSandbox, loadPendingSandbox } from "@/lib/api";
+import { api, API, Bot, CHAT_LANGUAGE_OPTIONS, clearPendingSandbox, LanguageConfig, loadPendingSandbox } from "@/lib/api";
 import { CreateAgentModal, PersonaOnboardingPanel } from "@/components/PersonaOnboardingModal";
 import { AgentLaunchChecklist, LeadInboxPanel, PersonaFeaturesPanel, QrPosterPanel, RoiDigestPanel } from "@/components/PersonaToolkit";
 import "@/components/workspace-polish.css";
@@ -96,14 +99,18 @@ const sectionPaths: Record<Section, string> = {
 const demoText = `AgentForge helps teams build support agents grounded in their own documents. You can upload PDF, DOCX, text, and Markdown files or import a public website page. Each answer includes citations so visitors can check its evidence.\n\nThe Free plan includes 1 agent, 10 documents, and 100,000 tokens for 30 days. The Pro plan includes 10 agents, 100 documents, and 10 million tokens per billing period. The Team plan includes 50 agents, 500 documents, and 50 million tokens per billing period.\n\nTo install your agent on a website, publish it from the Deploy tab, copy the embed script, and paste it before the closing body tag. You can also share the hosted chat link. Customize the greeting, accent color, and widget position from Settings.\n\nIf an agent cannot find an answer in its documents, it says it does not know and flags the question. Open Improve, write a verified answer, and save it to train the agent on the missing information.\n\nFor help, contact your AgentForge workspace administrator. Documents remain scoped to their agent and owner. The local demo uses extractive answers and does not send your documents to an AI provider unless an OpenAI API key is configured.`;
 const defaultChatTheme = {layout:'classic',accent_color:'#d6ff63',surface_color:'#ffffff',text_color:'#252b25',muted_color:'#858b80',header_subtitle:'Grounded in your knowledge',welcome_title:'Your answers start here.',suggested_prompt:'What can you help me with?',footer_text:'Answers include source evidence',corner_radius:16,show_header:true,show_avatar:true,show_header_subtitle:true,show_new_chat:true,show_welcome:true,show_welcome_icon:true,show_suggestion:true,show_citations:true,show_footer:true};
 
-function widgetLogoUrl(botId: string, logo?: string) {
-  const ref = (logo || "").trim();
+function widgetAssetUrl(botId: string, refValue?: string, endpoint: "logo" | "launcher-icon" = "logo") {
+  const ref = (refValue || "").trim();
   if (!ref) return "";
-  if (ref.startsWith("s3://")) {
+  if (ref.startsWith("s3://") || ref.startsWith("local://")) {
     const version = ref.split("/").pop() || ref;
-    return `${API}/api/v1/bots/${botId}/widget/logo?v=${encodeURIComponent(version)}`;
+    return `${API}/api/v1/bots/${botId}/widget/${endpoint}?v=${encodeURIComponent(version)}`;
   }
   return ref;
+}
+
+function widgetLogoUrl(botId: string, logo?: string) {
+  return widgetAssetUrl(botId, logo, "logo");
 }
 
 export default function Dashboard({ onAuthenticationChange }: { onAuthenticationChange?: (signedIn: boolean) => void }) {
@@ -402,7 +409,7 @@ export default function Dashboard({ onAuthenticationChange }: { onAuthentication
             <div>
               <Zap size={15} />
               <strong>
-                {user.plan.charAt(0).toUpperCase() + user.plan.slice(1)} plan
+                {user.plan === "custom" ? (usage?.custom_plan?.name || "Custom plan") : `${user.plan.charAt(0).toUpperCase() + user.plan.slice(1)} plan`}
               </strong>
               <span>
                 {(Number(usage?.subscription_tokens||0)+Number(usage?.topup_tokens||0)).toLocaleString()} tokens
@@ -601,6 +608,7 @@ export default function Dashboard({ onAuthenticationChange }: { onAuthentication
                 busy={busy}
                 notify={setToast}
                 onUpgrade={() => navigateSection("billing")}
+                multilingualAllowed={Boolean(usage?.allowed_features?.includes("multilingual"))}
               />
             </>
           ) : section === "agents" ? (
@@ -957,6 +965,7 @@ function AgentDetail({
   busy,
   notify,
   onUpgrade,
+  multilingualAllowed = false,
 }: {
   bot: Bot;
   tab: string;
@@ -965,6 +974,7 @@ function AgentDetail({
   busy: boolean;
   notify: (s: string) => void;
   onUpgrade: () => void;
+  multilingualAllowed?: boolean;
 }) {
   const { confirm: confirmDialog } = useDialogs();
   const router = useRouter();
@@ -976,25 +986,78 @@ function AgentDetail({
   const [replyBusyId, setReplyBusyId] = useState("");
   const [logoRef, setLogoRef] = useState(bot.widget_config.logo || "");
   const [logoPreview, setLogoPreview] = useState(() => widgetLogoUrl(bot.id, bot.widget_config.logo));
-  const [cropLogoFile, setCropLogoFile] = useState<File | null>(null);
+  const [launcherIconRef, setLauncherIconRef] = useState(bot.widget_config.launcher_icon_image || "");
+  const [launcherIconPreview, setLauncherIconPreview] = useState(() => widgetAssetUrl(bot.id, bot.widget_config.launcher_icon_image, "launcher-icon"));
+  const [cropTarget, setCropTarget] = useState<{ variant: "logo" | "launcher"; file: File } | null>(null);
   const [logoUploading, setLogoUploading] = useState(false);
   const [logoUploadError, setLogoUploadError] = useState("");
-  const [widgetPreview, setWidgetPreview] = useState(() => ({name:bot.name, greeting:bot.widget_config.greeting, color:bot.widget_config.color, position:bot.widget_config.position, launcherIcon:bot.widget_config.launcher_icon || "sparkle"}));
+  const [widgetPreview, setWidgetPreview] = useState(() => ({name:bot.name, greeting:bot.widget_config.greeting, color:bot.widget_config.color, position:bot.widget_config.position, launcherIcon:bot.widget_config.launcher_icon || "sparkle", launcherIconImage:widgetAssetUrl(bot.id, bot.widget_config.launcher_icon_image, "launcher-icon")}));
   const [chatTemplates,setChatTemplates]=useState<any[]>([]);
   const [chatTemplateId,setChatTemplateId]=useState(bot.widget_config.chat_template_id||'classic');
   const [chatCustomization,setChatCustomization]=useState<any>(bot.widget_config.chat_customization||{});
+  const [languageConfig, setLanguageConfig] = useState<LanguageConfig>(() => ({
+    enabled: Boolean(bot.widget_config.language_config?.enabled),
+    languages: Array.isArray(bot.widget_config.language_config?.languages) ? bot.widget_config.language_config!.languages : ['en', 'hi', 'bn', 'te', 'ta', 'ur', 'ml', 'kn'],
+    allow_romanized: bot.widget_config.language_config?.allow_romanized ?? true,
+    romanized_reply_mode: bot.widget_config.language_config?.romanized_reply_mode || 'match',
+  }));
   const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
   const [agentVersions, setAgentVersions] = useState<any[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState("");
   const [versionLoading, setVersionLoading] = useState(false);
   const [versionError, setVersionError] = useState("");
+  const botPersona = String((bot as any).persona_id || bot.widget_config?.persona?.persona_id || "");
+  const isProductBot = botPersona === "ecommerce" || botPersona === "product";
+  const [siteUrlInput, setSiteUrlInput] = useState("");
+  const [crawlSite, setCrawlSite] = useState(true);
+  const [mapProducts, setMapProducts] = useState(isProductBot);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanPreview, setScanPreview] = useState<any>(null);
+  const [scanError, setScanError] = useState("");
+  const [catalogItems, setCatalogItems] = useState<any[]>([]);
+  const [catalogTotal, setCatalogTotal] = useState(0);
+  const [catalogSearch, setCatalogSearch] = useState("");
+  const [showFeedImport, setShowFeedImport] = useState(false);
+  const [feedFormat, setFeedFormat] = useState<"csv" | "json">("csv");
+  const [feedPayload, setFeedPayload] = useState("");
+  const [feedBusy, setFeedBusy] = useState(false);
   const cacheKey = `${bot.id}:${tab}:${page}`;
   const [data, setData] = useState<any>(() => agentPageCache.get(cacheKey) ?? null),
     [mode, setMode] = useState("upload"),
     [loadError, setLoadError] = useState("");
   const base = "/bots/" + bot.id;
+  async function loadCatalog(q = catalogSearch) {
+    try {
+      const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}&limit=50` : "?limit=50";
+      const res = await api<any>(base + "/products" + qs);
+      setCatalogItems(res.items || []);
+      setCatalogTotal(Number(res.total || 0));
+    } catch {
+      /* ignore catalog errors when tab inactive */
+    }
+  }
+  async function scanWebsiteUrl() {
+    if (!siteUrlInput.trim()) return;
+    setScanBusy(true);
+    setScanError("");
+    try {
+      const res = await api<any>("/crawl/preview", {
+        method: "POST",
+        body: JSON.stringify({ url: siteUrlInput.trim(), map_products: mapProducts }),
+      });
+      setScanPreview(res);
+      if (res.platform && res.platform !== "website" && !isProductBot) {
+        setMapProducts(true);
+      }
+    } catch (err) {
+      setScanError((err as Error).message);
+      setScanPreview(null);
+    } finally {
+      setScanBusy(false);
+    }
+  }
   useEffect(()=>{let mounted=true;api<any>('/chat-templates').then(data=>{if(mounted)setChatTemplates(data.templates||[])}).catch(()=>{});return()=>{mounted=false}},[bot.id]);
-  useEffect(()=>{setChatTemplateId(bot.widget_config.chat_template_id||'classic');setChatCustomization(bot.widget_config.chat_customization||{})},[bot.id]);
+  useEffect(()=>{setChatTemplateId(bot.widget_config.chat_template_id||'classic');setChatCustomization(bot.widget_config.chat_customization||{});setLanguageConfig({enabled:Boolean(bot.widget_config.language_config?.enabled),languages:Array.isArray(bot.widget_config.language_config?.languages)?bot.widget_config.language_config!.languages:['en','hi','bn','te','ta','ur','ml','kn'],allow_romanized:bot.widget_config.language_config?.allow_romanized??true,romanized_reply_mode:bot.widget_config.language_config?.romanized_reply_mode||'match'});},[bot.id, bot.widget_config.language_config]);
   const selectedChatTemplate=chatTemplates.find(template=>template.id===chatTemplateId);
   const currentChatTheme:any={...defaultChatTheme,...(selectedChatTemplate?.config||{}),...chatCustomization};
   const setChatThemeField=(key:string,value:any)=>setChatCustomization((current:any)=>({...current,[key]:value}));
@@ -1032,18 +1095,43 @@ function AgentDetail({
     setLogoPreview(widgetLogoUrl(bot.id, ref));
   }, [bot.id, bot.widget_config.logo]);
   useEffect(() => {
-    setWidgetPreview({name:bot.name, greeting:bot.widget_config.greeting, color:bot.widget_config.color, position:bot.widget_config.position, launcherIcon:bot.widget_config.launcher_icon || "sparkle"});
-  }, [bot.id, bot.name, bot.widget_config.greeting, bot.widget_config.color, bot.widget_config.position, bot.widget_config.launcher_icon]);
-  useEffect(() => {setVersionHistoryOpen(false);setAgentVersions([]);setSelectedVersionId("");setVersionError("");setCropLogoFile(null);setLogoUploadError("");}, [bot.id]);
+    const iconRef = bot.widget_config.launcher_icon_image || "";
+    setLauncherIconRef(iconRef);
+    setLauncherIconPreview(widgetAssetUrl(bot.id, iconRef, "launcher-icon"));
+  }, [bot.id, bot.widget_config.launcher_icon_image]);
+  useEffect(() => {
+    setWidgetPreview({name:bot.name, greeting:bot.widget_config.greeting, color:bot.widget_config.color, position:bot.widget_config.position, launcherIcon:bot.widget_config.launcher_icon || "sparkle", launcherIconImage:widgetAssetUrl(bot.id, bot.widget_config.launcher_icon_image, "launcher-icon")});
+  }, [bot.id, bot.name, bot.widget_config.greeting, bot.widget_config.color, bot.widget_config.position, bot.widget_config.launcher_icon, bot.widget_config.launcher_icon_image]);
+  useEffect(() => {
+    setVersionHistoryOpen(false);
+    setAgentVersions([]);
+    setSelectedVersionId("");
+    setVersionError("");
+    setCropTarget(null);
+    setLogoUploadError("");
+    setSiteUrlInput("");
+    setScanPreview(null);
+    setScanError("");
+    setMapProducts(isProductBot);
+    setCrawlSite(true);
+    setCatalogItems([]);
+    setCatalogTotal(0);
+  }, [bot.id, isProductBot]);
   useEffect(() => {
     load();
-  }, [tab, page]); // eslint-disable-line
+    if (tab === "Knowledge") {
+      void loadCatalog();
+    }
+  }, [tab, page, bot.id]); // eslint-disable-line
   useEffect(() => {
     if (tab === "Knowledge") {
-      const timer = setInterval(() => load(), 2500);
+      const timer = setInterval(() => {
+        load();
+        void loadCatalog();
+      }, 2500);
       return () => clearInterval(timer);
     }
-  }, [tab]); // eslint-disable-line
+  }, [tab, bot.id, catalogSearch]); // eslint-disable-line
   async function mutate(fn: () => Promise<any>, message: string) {
     await action(fn, message);
     await load();
@@ -1088,24 +1176,53 @@ function AgentDetail({
     },bot.published?"Published a new major version.":"Your agent is live.");
   }
   async function saveShareableTemplate() {
-    const widget_config={color:bot.widget_config.color,greeting:bot.widget_config.greeting,position:bot.widget_config.position,logo:logoRef,launcher_icon:bot.widget_config.launcher_icon||"sparkle",chat_template_id:chatTemplateId,chat_customization:chatCustomization,persona:bot.widget_config.persona||{}};
+    const widget_config={color:bot.widget_config.color,greeting:bot.widget_config.greeting,position:bot.widget_config.position,logo:logoRef,launcher_icon:bot.widget_config.launcher_icon||"sparkle",launcher_icon_image:launcherIconRef,chat_template_id:chatTemplateId,chat_customization:chatCustomization,persona:bot.widget_config.persona||{},language_config:languageConfig};
     await action(() => api(base, {method:"PATCH", body:JSON.stringify({widget_config,...(bot.published?{published:true}:{})})}), bot.published?"Shareable chat appearance saved and published.":"Shareable chat appearance saved. Publish the agent to make its link live.");
   }
-  async function uploadCroppedLogo(blob: Blob) {
+  async function openExistingCrop(variant: "logo" | "launcher", previewUrl: string) {
+    if (!previewUrl || logoUploading || busy) return;
+    setLogoUploadError("");
+    try {
+      const resp = await fetch(previewUrl, { credentials: "include" });
+      if (!resp.ok) throw new Error("Could not load existing image for cropping.");
+      const blob = await resp.blob();
+      const file = new File([blob], variant === "launcher" ? "launcher-icon.png" : "agent-logo.png", { type: blob.type || "image/png" });
+      setCropTarget({ variant, file });
+    } catch (error) {
+      setLogoUploadError((error as Error).message);
+    }
+  }
+  async function uploadCroppedAsset(blob: Blob) {
+    if (!cropTarget) return;
+    const isLauncher = cropTarget.variant === "launcher";
     setLogoUploadError("");
     setLogoUploading(true);
     const body = new FormData();
-    body.append("file", new File([blob], "agent-logo.png", { type: "image/png" }));
+    body.append("file", new File([blob], isLauncher ? "launcher-icon.png" : "agent-logo.png", { type: "image/png" }));
     try {
-      const result = await api<{ logo: string; logo_url: string }>(base + "/widget/logo", {
-        method: "POST",
-        body,
-      });
-      setLogoRef(result.logo);
-      setLogoPreview(widgetLogoUrl(bot.id, result.logo));
-      setCropLogoFile(null);
-      await refresh();
-      notify("Logo cropped and uploaded to S3.");
+      if (isLauncher) {
+        const result = await api<{ launcher_icon: string; launcher_icon_image: string; launcher_icon_url: string }>(base + "/widget/launcher-icon", {
+          method: "POST",
+          body,
+        });
+        const nextUrl = widgetAssetUrl(bot.id, result.launcher_icon_image, "launcher-icon");
+        setLauncherIconRef(result.launcher_icon_image);
+        setLauncherIconPreview(nextUrl);
+        setWidgetPreview((current) => ({ ...current, launcherIcon: "custom", launcherIconImage: nextUrl }));
+        setCropTarget(null);
+        await refresh();
+        notify("Chat launcher icon cropped and saved.");
+      } else {
+        const result = await api<{ logo: string; logo_url: string }>(base + "/widget/logo", {
+          method: "POST",
+          body,
+        });
+        setLogoRef(result.logo);
+        setLogoPreview(widgetLogoUrl(bot.id, result.logo));
+        setCropTarget(null);
+        await refresh();
+        notify("Logo cropped and saved.");
+      }
     } catch (error) {
       setLogoUploadError((error as Error).message);
     } finally {
@@ -1154,6 +1271,7 @@ function AgentDetail({
           logo={widgetLogoUrl(bot.id, bot.widget_config.logo)}
           theme={currentChatTheme}
           personaConfig={bot.widget_config.persona}
+          languageConfig={{ ...languageConfig, enabled: Boolean(languageConfig.enabled && multilingualAllowed) }}
           onDone={() => {
             refresh().catch(() => {});
           }}
@@ -1201,6 +1319,34 @@ function AgentDetail({
                       {d.chunk_count} chunks · {d.source_type.toUpperCase()}
                       {d.error ? " · " + d.error : ""}
                     </p>
+                    {d.source_type === "url" && d.crawl_meta && (
+                      <>
+                        <div className="crawl-meta-bar">
+                          {d.crawl_meta.platform && d.crawl_meta.platform !== "website" && (
+                            <span className="crawl-meta-badge">{String(d.crawl_meta.platform).toUpperCase()}</span>
+                          )}
+                          <span className="crawl-meta-badge">
+                            {Number(d.crawl_meta.pages_crawled || 0)}
+                            {d.crawl_meta.crawl_limit ? ` / ${d.crawl_meta.crawl_limit}` : ""} pages crawled
+                          </span>
+                          {Number(d.crawl_meta.products_mapped || 0) > 0 && (
+                            <span className="crawl-meta-badge">
+                              <Package size={11} /> {Number(d.crawl_meta.products_mapped).toLocaleString()} products mapped
+                            </span>
+                          )}
+                        </div>
+                        {Array.isArray(d.crawl_meta.crawled_urls) && d.crawl_meta.crawled_urls.length > 0 && (
+                          <details className="crawl-pages-details">
+                            <summary>View crawled URLs ({d.crawl_meta.crawled_urls.length})</summary>
+                            <ul className="crawl-pages-list">
+                              {d.crawl_meta.crawled_urls.slice(0, 50).map((u: string) => (
+                                <li key={u}>{u}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                      </>
+                    )}
                   </div>
                   <span
                     className={
@@ -1215,6 +1361,24 @@ function AgentDetail({
                     <i />
                     {d.status.toLowerCase()}
                   </span>
+                  {d.source_type === "url" && (
+                    <button
+                      className="icon-button"
+                      title="Re-sync website crawl & catalog"
+                      disabled={busy || d.status === "PROCESSING"}
+                      onClick={() =>
+                        mutate(
+                          () =>
+                            api(base + "/documents/" + d.id + "/resync", {
+                              method: "POST",
+                            }),
+                          "Website re-sync queued.",
+                        )
+                      }
+                    >
+                      <RefreshCw size={15} />
+                    </button>
+                  )}
                   <button
                     className="icon-button"
                     title="Delete source"
@@ -1294,11 +1458,18 @@ function AgentDetail({
                       body: JSON.stringify({
                         name: form.get("name"),
                         ...(mode === "website"
-                          ? { url: form.get("url") }
+                          ? {
+                              url: siteUrlInput.trim() || form.get("url"),
+                              crawl_site: crawlSite,
+                              map_products: mapProducts,
+                            }
                           : { content: form.get("content") }),
                       }),
                     });
                     el.reset();
+                    setSiteUrlInput("");
+                    setScanPreview(null);
+                    setScanError("");
                   }, "Source queued for training.");
                 }}
               >
@@ -1306,25 +1477,76 @@ function AgentDetail({
                   Source name
                   <input
                     name="name"
-                    placeholder="e.g. Product documentation"
+                    placeholder="e.g. Store website or docs"
                     required
                     maxLength={200}
                   />
                 </label>
                 {mode === "website" ? (
-                  <label>
-                    Public website URL
-                    <input
-                      name="url"
-                      type="url"
-                      required
-                      placeholder="https://example.com/docs"
-                    />
-                    <small>
-                      Imports one page. Use the final URL; redirects are
-                      blocked.
-                    </small>
-                  </label>
+                  <>
+                    <label>
+                      Public website URL
+                      <div className="crawl-url-input-row">
+                        <input
+                          name="url"
+                          type="url"
+                          required
+                          value={siteUrlInput}
+                          onChange={(e) => {
+                            setSiteUrlInput(e.target.value);
+                            setScanPreview(null);
+                            setScanError("");
+                          }}
+                          placeholder="https://example.com"
+                        />
+                        {siteUrlInput.trim() && (
+                          <button
+                            type="button"
+                            className="secondary crawl-scan-btn"
+                            onClick={() => void scanWebsiteUrl()}
+                            disabled={scanBusy}
+                          >
+                            {scanBusy ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
+                            {scanBusy ? "Scanning…" : "Scan site"}
+                          </button>
+                        )}
+                      </div>
+                      <small>
+                        Discovers sitemap &amp; internal pages within your plan crawl limit.
+                      </small>
+                    </label>
+                    <div className="crawl-options-row">
+                      <label className="crawl-check">
+                        <input
+                          type="checkbox"
+                          checked={crawlSite}
+                          onChange={(e) => setCrawlSite(e.target.checked)}
+                        />
+                        <span>Full multi-page site crawl</span>
+                      </label>
+                      <label className="crawl-check">
+                        <input
+                          type="checkbox"
+                          checked={mapProducts}
+                          onChange={(e) => setMapProducts(e.target.checked)}
+                        />
+                        <span>Map product catalog (e-commerce / products only)</span>
+                      </label>
+                    </div>
+                    {scanError && <p className="crawl-scan-error">{scanError}</p>}
+                    {scanPreview && (
+                      <div className="crawl-preview-box">
+                        <div className="crawl-preview-head">
+                          <span>
+                            <strong>{scanPreview.platform === "website" ? "Website" : String(scanPreview.platform).toUpperCase()}</strong> detected ·
+                            up to <strong>{scanPreview.will_crawl_pages}</strong> pages
+                            {mapProducts ? ` · up to ${scanPreview.will_map_products} products` : ""}
+                          </span>
+                          <small>Plan: {scanPreview.plan_limits?.crawl_pages ?? 5} pages / {scanPreview.plan_limits?.catalog_products ?? 10} products</small>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <label>
                     Knowledge
@@ -1346,6 +1568,112 @@ function AgentDetail({
             </p>
           </div>
         </div>
+        {(isProductBot || catalogTotal > 0) && (
+          <section className="panel catalog-panel">
+            <div className="catalog-panel-head">
+              <div>
+                <h3><Package size={16} /> Mapped Product Catalog ({catalogTotal.toLocaleString()})</h3>
+                <p>Structured products extracted from e-commerce sites (Shopify, WooCommerce, JSON-LD) or CSV/JSON feeds.</p>
+              </div>
+              <div className="catalog-actions">
+                <input
+                  className="catalog-search"
+                  placeholder="Search mapped products…"
+                  value={catalogSearch}
+                  onChange={(e) => {
+                    const q = e.target.value;
+                    setCatalogSearch(q);
+                    void loadCatalog(q);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setShowFeedImport((v) => !v)}
+                >
+                  <Upload size={14} /> {showFeedImport ? "Hide feed import" : "Import CSV / JSON feed"}
+                </button>
+              </div>
+            </div>
+            {showFeedImport && (
+              <form
+                className="catalog-import-box"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setFeedBusy(true);
+                  try {
+                    const res = await api<any>(base + "/products/import", {
+                      method: "POST",
+                      body: JSON.stringify({ format: feedFormat, content: feedPayload }),
+                    });
+                    notify(`Imported ${res.products_imported} products (${res.limit} plan limit).`);
+                    setFeedPayload("");
+                    setShowFeedImport(false);
+                    await load();
+                    await loadCatalog();
+                  } catch (err) {
+                    notify((err as Error).message);
+                  } finally {
+                    setFeedBusy(false);
+                  }
+                }}
+              >
+                <div className="catalog-actions">
+                  <label style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
+                    Format
+                    <select value={feedFormat} onChange={(e) => setFeedFormat(e.target.value as "csv" | "json")}>
+                      <option value="csv">CSV (title, price, currency, url, description, category, stock)</option>
+                      <option value="json">JSON array</option>
+                    </select>
+                  </label>
+                </div>
+                <textarea
+                  rows={5}
+                  required
+                  value={feedPayload}
+                  onChange={(e) => setFeedPayload(e.target.value)}
+                  placeholder={
+                    feedFormat === "csv"
+                      ? "title,price,currency,url,category,stock\nRunning Shoes,2999,INR,https://store.example/p/shoes,Footwear,in_stock"
+                      : '[{"title":"Running Shoes","price":"2999","currency":"INR","url":"https://store.example/p/shoes"}]'
+                  }
+                />
+                <div>
+                  <button className="primary" type="submit" disabled={feedBusy}>
+                    {feedBusy ? "Importing…" : "Import products into catalog"}
+                  </button>
+                </div>
+              </form>
+            )}
+            {catalogItems.length > 0 ? (
+              <div className="catalog-grid">
+                {catalogItems.map((item: any) => (
+                  <article className="catalog-card" key={item.id}>
+                    <div className="catalog-card-top">
+                      <strong>{item.title}</strong>
+                      {item.price && (
+                        <span className="catalog-price">
+                          {item.currency || ""} {item.price}
+                        </span>
+                      )}
+                    </div>
+                    {item.description && <p>{item.description}</p>}
+                    <div className="catalog-card-meta">
+                      <span>{item.category || item.source_platform || "Product"}{item.availability ? ` · ${item.availability}` : ""}</span>
+                      {item.product_url && (
+                        <a href={item.product_url} target="_blank" rel="noreferrer">View page</a>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <p className="muted" style={{ margin: 0 }}>
+                No mapped products yet. Crawl an e-commerce store URL above or import a CSV / JSON product feed.
+              </p>
+            )}
+          </section>
+        )}
       </>
     );
   if (tab === "Analytics")
@@ -1733,9 +2061,11 @@ function AgentDetail({
             position: bot.widget_config.position,
             logo: logoRef,
             launcher_icon: bot.widget_config.launcher_icon || "sparkle",
+            launcher_icon_image: launcherIconRef,
             chat_template_id: chatTemplateId,
             chat_customization: chatCustomization,
             persona,
+            language_config: languageConfig,
           };
           await action(
             () => api(base, { method: "PATCH", body: JSON.stringify({ widget_config, ...(bot.published ? { published: true } : {}) }) }),
@@ -1769,10 +2099,12 @@ function AgentDetail({
                       greeting: form.get("greeting"),
                       position: form.get("position"),
                       logo: logoRef,
-                      launcher_icon: form.get("launcher_icon"),
+                      launcher_icon: widgetPreview.launcherIcon,
+                      launcher_icon_image: launcherIconRef,
                       chat_template_id: chatTemplateId,
                       chat_customization: chatCustomization,
                       persona: bot.widget_config.persona || {},
+                      language_config: languageConfig,
                     },
                   }),
                 }),
@@ -1841,20 +2173,31 @@ function AgentDetail({
           </label>
           <label>
             Chat launcher icon
-            <select name="launcher_icon" defaultValue={bot.widget_config.launcher_icon || "sparkle"} onChange={event=>setWidgetPreview(current=>({...current,launcherIcon:event.target.value}))}>
+            <select
+              name="launcher_icon"
+              value={widgetPreview.launcherIcon}
+              onChange={(event) =>
+                setWidgetPreview((current) => ({ ...current, launcherIcon: event.target.value }))
+              }
+            >
               <option value="sparkle">Sparkle</option>
               <option value="message">Message bubble</option>
               <option value="chat">Chat bubble</option>
               <option value="headset">Headset</option>
+              {launcherIconPreview && <option value="custom">Custom uploaded image</option>}
             </select>
           </label>
         </div>
         <div className="widget-logo-field">
-          <span className="widget-logo-label">Agent logo</span>
+          <span className="widget-logo-label">Custom chat launcher icon (upload &amp; crop)</span>
           <div className="widget-logo-upload">
             <label className="secondary logo-upload-button">
               <Upload size={14} />
-              {logoUploading ? "Uploading logo…" : logoPreview ? "Change logo" : "Upload logo to S3"}
+              {logoUploading && cropTarget?.variant === "launcher"
+                ? "Saving launcher icon…"
+                : launcherIconPreview
+                  ? "Change launcher icon"
+                  : "Upload & crop icon"}
               <input
                 type="file"
                 accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
@@ -1869,13 +2212,84 @@ function AgentDetail({
                     return;
                   }
                   setLogoUploadError("");
-                  setCropLogoFile(file);
+                  setCropTarget({ variant: "launcher", file });
+                }}
+              />
+            </label>
+            {launcherIconPreview && (
+              <div className="widget-logo-preview">
+                <img
+                  src={launcherIconPreview}
+                  alt="Custom chat launcher icon preview"
+                  style={{ borderRadius: "50%" }}
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={logoUploading || busy}
+                  onClick={() => void openExistingCrop("launcher", launcherIconPreview)}
+                >
+                  <Scissors size={13} /> Re-crop
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={logoUploading || busy}
+                  onClick={() => {
+                    setLauncherIconRef("");
+                    setLauncherIconPreview("");
+                    setWidgetPreview((current) => ({
+                      ...current,
+                      launcherIcon: current.launcherIcon === "custom" ? "sparkle" : current.launcherIcon,
+                      launcherIconImage: "",
+                    }));
+                    setLogoUploadError("");
+                  }}
+                >
+                  Remove icon
+                </button>
+              </div>
+            )}
+          </div>
+          <small className="widget-logo-help">
+            Upload any PNG, JPG, WEBP, or GIF to use as your floating circular chat button icon with zoom, rotation, and circular crop.
+          </small>
+        </div>
+        <div className="widget-logo-field">
+          <span className="widget-logo-label">Agent logo</span>
+          <div className="widget-logo-upload">
+            <label className="secondary logo-upload-button">
+              <Upload size={14} />
+              {logoUploading && cropTarget?.variant === "logo" ? "Saving logo…" : logoPreview ? "Change logo" : "Upload & crop logo"}
+              <input
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
+                disabled={logoUploading || busy}
+                onChange={(event) => {
+                  const input = event.currentTarget;
+                  const file = input.files?.[0];
+                  input.value = "";
+                  if (!file) return;
+                  if (file.size > 15 * 1024 * 1024) {
+                    setLogoUploadError("Choose an image under 15 MB.");
+                    return;
+                  }
+                  setLogoUploadError("");
+                  setCropTarget({ variant: "logo", file });
                 }}
               />
             </label>
             {logoPreview && (
               <div className="widget-logo-preview">
                 <img src={logoPreview} alt="Agent chat logo preview" />
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={logoUploading || busy}
+                  onClick={() => void openExistingCrop("logo", logoPreview)}
+                >
+                  <Scissors size={13} /> Re-crop
+                </button>
                 <button
                   type="button"
                   className="danger"
@@ -1891,18 +2305,119 @@ function AgentDetail({
             )}
           </div>
           <small className="widget-logo-help">
-            Upload a PNG, JPG, WEBP, or GIF image. You can crop and frame it as a square PNG before uploading to S3.
+            Upload a PNG, JPG, WEBP, or GIF image. Crop, rotate, and frame it as a crisp square PNG before saving.
           </small>
           {!logoRef && Boolean(bot.widget_config.logo) && (
             <small className="widget-logo-help">Logo removal will take effect when you save changes.</small>
           )}
-          {logoUploadError && !cropLogoFile && (
+          {logoUploadError && !cropTarget && (
             <div className="error" role="alert">
               {logoUploadError}
             </div>
           )}
         </div>
         <WidgetAppearancePreview settings={widgetPreview} logo={logoPreview} />
+        <div className="widget-logo-field" style={{ padding: "14px 16px", border: "1px solid #e2e7da", borderRadius: 12, background: "#fbfcf9" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <div>
+              <span className="widget-logo-label" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <Globe size={15} /> Multi-Language &amp; Romanized AI
+              </span>
+              <small className="widget-logo-help" style={{ display: "block", marginTop: 2 }}>
+                Support Hindi, Bengali, Telugu, Tamil, Urdu, Malayalam, Kannada — in native script and English script (Hinglish, Manglish, Tanglish, Benglish, Tenglish, Roman Urdu, Kanglish).
+              </small>
+            </div>
+            {multilingualAllowed ? (
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 8, margin: 0, cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={languageConfig.enabled}
+                  onChange={(e) => setLanguageConfig((cur) => ({ ...cur, enabled: e.target.checked }))}
+                  style={{ width: 16, height: 16, margin: 0 }}
+                />
+                Enable multi-language chat
+              </label>
+            ) : (
+              <button type="button" className="secondary" onClick={onUpgrade}>
+                Upgrade for multi-language
+              </button>
+            )}
+          </div>
+          {multilingualAllowed && languageConfig.enabled && (
+            <div style={{ display: "grid", gap: 12, marginTop: 10 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                {CHAT_LANGUAGE_OPTIONS.map((lang) => {
+                  const active = languageConfig.languages.includes(lang.id);
+                  const isEn = lang.id === "en";
+                  return (
+                    <label
+                      key={lang.id}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: "6px 10px",
+                        borderRadius: 999,
+                        border: active ? "1px solid #7d9655" : "1px solid #dfe4d7",
+                        background: active ? "#eef5e3" : "#ffffff",
+                        fontSize: 12,
+                        cursor: isEn ? "default" : "pointer",
+                        margin: 0,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={active}
+                        disabled={isEn}
+                        onChange={() => {
+                          if (isEn) return;
+                          setLanguageConfig((cur) => ({
+                            ...cur,
+                            languages: cur.languages.includes(lang.id)
+                              ? cur.languages.filter((x) => x !== lang.id)
+                              : [...cur.languages, lang.id],
+                          }));
+                        }}
+                        style={{ width: "auto", margin: 0 }}
+                      />
+                      <span>
+                        <strong>{lang.name}</strong>
+                        {lang.id !== "en" ? ` · ${lang.nativeName} (${lang.romanizedName})` : ""}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="form-grid" style={{ alignItems: "end" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, margin: 0, fontSize: 12.5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={languageConfig.allow_romanized}
+                    onChange={(e) => setLanguageConfig((cur) => ({ ...cur, allow_romanized: e.target.checked }))}
+                    style={{ width: 16, height: 16, margin: 0 }}
+                  />
+                  Understand English-script / Romanized queries (e.g. &ldquo;aaran Adarsh&rdquo;, &ldquo;Adarsh kaun hai&rdquo;)
+                </label>
+                <label>
+                  Reply style for Romanized input
+                  <select
+                    value={languageConfig.romanized_reply_mode}
+                    onChange={(e) =>
+                      setLanguageConfig((cur) => ({
+                        ...cur,
+                        romanized_reply_mode: e.target.value as "match" | "native" | "english",
+                      }))
+                    }
+                  >
+                    <option value="match">Match visitor style (e.g. Manglish → Manglish, Hindi → Hindi)</option>
+                    <option value="native">Reply in native script (e.g. Manglish → മലയാളം)</option>
+                    <option value="english">Reply in English</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
         <label>
           Abstention threshold
           <input
@@ -1939,16 +2454,18 @@ function AgentDetail({
           </button>
         </div>
         </form>
-        {cropLogoFile && (
+        {cropTarget && (
           <LogoCropModal
-            file={cropLogoFile}
+            file={cropTarget.file}
+            variant={cropTarget.variant}
+            accentColor={widgetPreview.color}
             uploading={logoUploading}
             error={logoUploadError}
             onCancel={() => {
-              setCropLogoFile(null);
+              setCropTarget(null);
               setLogoUploadError("");
             }}
-            onConfirm={uploadCroppedLogo}
+            onConfirm={uploadCroppedAsset}
           />
         )}
       </>
@@ -2052,7 +2569,7 @@ function EvalPanel({ base }: { base: string }) {
     </div>
   );
 }
-function WidgetAppearancePreview({settings, logo}: {settings:{name:string;greeting:string;color:string;position:string;launcherIcon:string};logo:string}) {
+function WidgetAppearancePreview({settings, logo}: {settings:{name:string;greeting:string;color:string;position:string;launcherIcon:string;launcherIconImage?:string};logo:string}) {
   return <section className="widget-appearance-preview" aria-label="Live chat widget preview">
     <div className="widget-preview-heading"><div><h3>Live widget preview</h3><p>Updates as you change the appearance settings. Save changes to apply them to the live agent.</p></div><span>PREVIEW</span></div>
     <div className="widget-preview-stage">
@@ -2065,7 +2582,7 @@ function WidgetAppearancePreview({settings, logo}: {settings:{name:string;greeti
         <div className="preview-chat-footer">Powered by AgentForge · Answers include source evidence</div>
       </div>
       <div className={`preview-launcher ${settings.position === "left" ? "left" : "right"}`} style={{background:settings.color}} aria-label={`${settings.launcherIcon} launcher icon`}>
-        {settings.launcherIcon === "message" ? <MessageCircle size={22}/> : settings.launcherIcon === "chat" ? <MessageSquare size={22}/> : settings.launcherIcon === "headset" ? <Headphones size={22}/> : <Sparkles size={22}/>}
+        {settings.launcherIcon === "custom" && settings.launcherIconImage ? <img src={settings.launcherIconImage} alt="Custom launcher icon" /> : settings.launcherIcon === "message" ? <MessageCircle size={22}/> : settings.launcherIcon === "chat" ? <MessageSquare size={22}/> : settings.launcherIcon === "headset" ? <Headphones size={22}/> : <Sparkles size={22}/>}
       </div>
       <div className="preview-position-label">Launcher · bottom {settings.position === "left" ? "left" : "right"}</div>
     </div>
@@ -2090,6 +2607,57 @@ function Billing({
   const loadBilling = async () => { try { setTopupData(await api('/billing/topups')); } catch {} finally { setBillingLoading(false); } };
   useEffect(() => { let mounted=true; setBillingLoading(true); api('/billing/topups').then(data=>{if(mounted)setTopupData(data);}).catch(()=>{}).finally(()=>{if(mounted)setBillingLoading(false);}); return ()=>{mounted=false;}; }, [usage?.plan, usage?.payment_provider]);
   const periodDate = (timestamp?: number | null) => timestamp ? new Date(timestamp * 1000).toLocaleDateString(undefined,{year:'numeric',month:'long',day:'numeric'}) : 'Not available';
+  const startPlanCheckout = (planSlug: string, planLabel: string, forceRazorpay = false) =>
+    action(async () => {
+      const checkoutWindow = window.open("about:blank", "_blank");
+      if (!checkoutWindow) throw new Error("Allow pop-ups for this site to open Razorpay checkout in a separate tab.");
+      const d = await api("/billing/checkout", {
+        method: "POST",
+        body: JSON.stringify({ plan: planSlug }),
+      });
+      if (d.already_active) {
+        checkoutWindow.close();
+        await refresh();
+        await loadBilling();
+        notify(`Your ${planLabel} subscription is active.`);
+        return;
+      }
+      if (!d.url) {
+        checkoutWindow.close();
+        throw new Error("Razorpay did not return a checkout link for this subscription update.");
+      }
+      checkoutWindow.location.assign(d.url);
+      if (forceRazorpay || d.provider === "razorpay" || usage?.checkout_provider === "razorpay") {
+        notify("Razorpay checkout opened in a new tab. Keep this page open while we check the subscription.");
+        void (async () => {
+          for (let attempt = 0; attempt < 36; attempt += 1) {
+            await new Promise((resolve) => window.setTimeout(resolve, 5000));
+            try {
+              const status: any = await api("/billing/status", { method: "POST", body: JSON.stringify({}) });
+              if (status.status === "active" || status.status === "authenticated") {
+                await refresh();
+                await loadBilling();
+                notify(`Razorpay subscription confirmed. Your ${planLabel} plan is ready.`);
+                return;
+              }
+              if (status.status === "failed" || status.status === "cancelled" || status.status === "halted") {
+                await refresh();
+                notify("Razorpay payment failed or expired. Select the plan to start another checkout.");
+                return;
+              }
+              if (checkoutWindow.closed && status.status === "created") {
+                await api("/billing/status", { method: "POST", body: JSON.stringify({ abandoned: true }) });
+                notify("Checkout closed before payment confirmation. Select the plan again to reopen the same Razorpay checkout.");
+                return;
+              }
+            } catch {
+              /* Keep checking while Razorpay finishes authorization. */
+            }
+          }
+          notify("Still waiting for Razorpay to activate the subscription. Use Check subscription status to retry.");
+        })();
+      }
+    });
   async function checkSubscriptionStatus() {
     try {
       const status: any = await api("/billing/status", { method: "POST", body: JSON.stringify({}) });
@@ -2130,7 +2698,7 @@ function Billing({
         )}
       </div>
       <section className="billing-overview">
-        <article className="billing-summary-card current-plan-card"><span className="billing-card-label">CURRENT PLAN</span><strong>{usage?.display_plan==='none'&&Number(usage?.topup_tokens||0)>0?'TOP-UP ONLY':String(usage?.display_plan ?? usage?.plan ?? 'free').toUpperCase()}</strong><span className={`billing-status-pill ${topupData.subscription?.status === 'active' || topupData.subscription?.status === 'authenticated' || (usage?.display_plan==='none'&&Number(usage?.topup_tokens||0)>0) ? 'is-active' : ''}`}>{usage?.display_plan==='none'&&Number(usage?.topup_tokens||0)>0?'Top-up credits active (1 agent)':(topupData.subscription?.status || (usage?.display_plan==='none'?'No plan assigned':usage?.plan === 'free' ? 'Free plan' : 'Checking status'))}</span></article>
+        <article className="billing-summary-card current-plan-card"><span className="billing-card-label">CURRENT PLAN</span><strong>{usage?.display_plan==='none'&&Number(usage?.topup_tokens||0)>0?'TOP-UP ONLY':usage?.plan==='custom'?(usage?.custom_plan?.name||'CUSTOM').toUpperCase():String(usage?.display_plan ?? usage?.plan ?? 'free').toUpperCase()}</strong><span className={`billing-status-pill ${topupData.subscription?.status === 'active' || topupData.subscription?.status === 'authenticated' || (usage?.display_plan==='none'&&Number(usage?.topup_tokens||0)>0) ? 'is-active' : ''}`}>{usage?.display_plan==='none'&&Number(usage?.topup_tokens||0)>0?'Top-up credits active (1 agent)':(topupData.subscription?.status || (usage?.display_plan==='none'?'No plan assigned':usage?.plan === 'free' ? 'Free plan' : 'Checking status'))}</span></article>
         <article className="billing-summary-card"><span className="billing-card-label">SUBSCRIPTION CREDITS</span><strong>{Number(usage?.subscription_tokens ?? 0).toLocaleString()}</strong><small>remaining · {Number(usage?.limits?.tokens ?? 0).toLocaleString()} per period</small></article>
         <article className="billing-summary-card"><span className="billing-card-label">TOP-UP CREDITS</span><strong>{Number(usage?.topup_tokens ?? 0).toLocaleString()}</strong><small>available after subscription credits</small></article>
         <article className="billing-summary-card"><span className="billing-card-label">NEXT BILLING</span><strong className="billing-date-value">{topupData.subscription?.next_billing_at ? periodDate(topupData.subscription.next_billing_at) : '—'}</strong><small>{topupData.subscription?.renews ? `Renews with ${topupData.subscription?.provider || usage?.payment_provider}` : 'No renewal scheduled'}</small></article>
@@ -2180,8 +2748,18 @@ function Billing({
               </li>
               <li>
                 <Check size={15} />
+                Up to {Number(p.crawl_pages ?? (p.slug === "free" ? 5 : 50)).toLocaleString()} crawled pages/site · {Number(p.catalog_products ?? (p.slug === "free" ? 10 : 250)).toLocaleString()} products
+              </li>
+              <li>
+                <Check size={15} />
                 {Number(p.tokens||0).toLocaleString()} tokens per billing period
               </li>
+              {Array.isArray(p.features) && p.features.includes("multilingual") && (
+                <li>
+                  <Check size={15} />
+                  Multi-language AI (7 Indian languages + Hinglish/Manglish/etc.)
+                </li>
+              )}
               <li>
                 <Check size={15} />
                 Citations, analytics & embed widget
@@ -2211,50 +2789,7 @@ function Billing({
                 p.checkout_available === false ||
                 !usage?.billing_configured
               }
-              onClick={() =>
-                action(async () => {
-                  const checkoutWindow = window.open("about:blank", "_blank");
-                  if (!checkoutWindow) throw new Error("Allow pop-ups for this site to open Razorpay checkout in a separate tab.");
-                  const d = await api("/billing/checkout", {
-                    method: "POST",
-                    body: JSON.stringify({ plan: p.slug || p.name.toLowerCase() }),
-                  });
-                  if (d.already_active) {
-                    checkoutWindow.close();
-                    notify(`Your ${d.plan} subscription is active.`);
-                    return;
-                  }
-                  if (!d.url) {
-                    checkoutWindow.close();
-                    throw new Error("Razorpay did not return a checkout link for this subscription update.");
-                  }
-                  checkoutWindow.location.assign(d.url);
-                  if (usage?.checkout_provider === "razorpay") {
-                    notify("Razorpay checkout opened in a new tab. Keep this page open while we check the subscription.");
-                    void (async () => {
-                      for (let attempt = 0; attempt < 36; attempt += 1) {
-                        await new Promise(resolve => window.setTimeout(resolve, 5000));
-                        try {
-                          const status: any = await api("/billing/status", { method: "POST", body: JSON.stringify({}) });
-                          if (status.status === "active" || status.status === "authenticated") {
-                            await refresh();
-                            notify(`Razorpay subscription confirmed. Your ${status.plan} plan is ready.`);
-                            return;
-                          }
-                          if(status.status==='failed'||status.status==='cancelled'||status.status==='halted'){
-                            await refresh();notify('Razorpay payment failed or expired. Select the plan to start another checkout.');return;
-                          }
-                          if(checkoutWindow.closed&&status.status==='created'){
-                            await api('/billing/status',{method:'POST',body:JSON.stringify({abandoned:true})});
-                            notify('Checkout closed before payment confirmation. Select the plan again to reopen the same Razorpay checkout.');return;
-                          }
-                        } catch { /* Keep checking while Razorpay finishes authorization. */ }
-                      }
-                      notify("Still waiting for Razorpay to activate the subscription. Use Check subscription status to retry.");
-                    })();
-                  }
-                })
-              }
+              onClick={() => startPlanCheckout(p.slug || p.name.toLowerCase(), p.name)}
             >
               {usage?.plan === (p.slug || p.name.toLowerCase())
                 ? "Current plan"
@@ -2265,6 +2800,112 @@ function Billing({
           </div>
         ))}
       </div>
+      {usage?.custom_plan && usage.custom_plan.status !== "disabled" ? (
+        <section className={`panel custom-plan-offer-card${usage?.plan === "custom" ? " is-active" : ""}`}>
+          <div className="custom-plan-offer-head">
+            <div>
+              <span className="badge">
+                {usage?.plan === "custom" && usage.custom_plan.status === "active" ? "ACTIVE CUSTOM SUBSCRIPTION" : "CUSTOMIZED PLAN OFFER · RAZORPAY"}
+              </span>
+              <h2>{usage.custom_plan.name}</h2>
+              <p>
+                {usage.custom_plan.notes || "Personalized monthly Razorpay subscription configured by the platform administrator."}
+              </p>
+            </div>
+            <div className="custom-plan-offer-price">
+              <strong>
+                {usage.custom_plan.currency} {Number(usage.custom_plan.amount).toLocaleString()}
+              </strong>
+              <span>
+                per {usage.custom_plan.interval_count > 1 ? `${usage.custom_plan.interval_count} ` : ""}
+                {usage.custom_plan.interval}
+              </span>
+            </div>
+          </div>
+          <div className="custom-plan-offer-grid">
+            <div>
+              <small>INCLUDED LIMITS</small>
+              <ul>
+                <li><Check size={14} /> {Number(usage.custom_plan.bots).toLocaleString()} AI agents</li>
+                <li><Check size={14} /> {Number(usage.custom_plan.documents).toLocaleString()} knowledge sources</li>
+                <li><Check size={14} /> Up to {Number(usage.custom_plan.crawl_pages ?? 100).toLocaleString()} pages/site · {Number(usage.custom_plan.catalog_products ?? 500).toLocaleString()} products</li>
+                <li><Check size={14} /> {Number(usage.custom_plan.tokens).toLocaleString()} tokens per billing period</li>
+              </ul>
+            </div>
+            <div>
+              <small>ALLOWED CHANNELS</small>
+              {Array.isArray(usage.custom_plan.integrations) && usage.custom_plan.integrations.length ? (
+                <div className="plan-integrations-preview">
+                  {usage.custom_plan.integrations.map((appId: string) => (
+                    <span className="plan-app-pill" key={appId}>
+                      <IntegrationLogo id={appId} size={14} />
+                      {INTEGRATION_META[appId as keyof typeof INTEGRATION_META]?.name || appId}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="muted">Web widget &amp; shareable link only</p>
+              )}
+            </div>
+            <div>
+              <small>CUSTOM PLATFORM ACCESS</small>
+              <div className="custom-plan-feature-pills">
+                {(usage?.feature_catalog || []).map((feat: any) => {
+                  const enabled = Array.isArray(usage.custom_plan.features) && usage.custom_plan.features.includes(feat.id);
+                  return (
+                    <span key={feat.id} className={`custom-feature-pill${enabled ? " is-enabled" : " is-disabled"}`}>
+                      {enabled ? <Check size={12} /> : <X size={12} />}
+                      {feat.name}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+          <div className="custom-plan-offer-actions">
+            {usage?.plan === "custom" && usage.custom_plan.status === "active" ? (
+              <button type="button" className="secondary" disabled>
+                Current custom plan
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="primary"
+                disabled={busy || !usage?.razorpay_configured || !usage.custom_plan.checkout_available}
+                onClick={() => startPlanCheckout("custom", usage.custom_plan.name, true)}
+              >
+                {usage?.plan === "free" ? `Subscribe to ${usage.custom_plan.name}` : `Upgrade to ${usage.custom_plan.name}`}
+                <ArrowRight size={14} />
+              </button>
+            )}
+            <a className="secondary" href={`/contact-admin?source=${usage?.plan === "custom" ? "manage" : "upgrade"}`}>
+              {usage?.plan === "custom" ? "Request changes to custom plan" : "Ask admin to adjust offer"}
+            </a>
+          </div>
+        </section>
+      ) : (
+        <section className="panel custom-plan-offer-card is-request">
+          <div className="custom-plan-offer-head">
+            <div>
+              <span className="badge">CUSTOMIZE SUBSCRIPTION</span>
+              <h2>Need custom limits, pricing, or access?</h2>
+              <p>
+                Request a tailored monthly Razorpay subscription with custom agents, knowledge sources, tokens, channels, and feature permissions.
+              </p>
+              {usage?.custom_request && (
+                <p className="custom-request-inline-status">
+                  Latest request #{String(usage.custom_request.id).slice(0, 8).toUpperCase()} ·{" "}
+                  <strong>{usage.custom_request.status}</strong> ({usage.custom_request.phone} · {usage.custom_request.email})
+                </p>
+              )}
+            </div>
+            <a className="primary" href={`/contact-admin?source=${usage?.plan === "free" ? "plans" : "upgrade"}`}>
+              {usage?.plan === "free" ? "Contact admin to customize" : "Upgrade to customize"}
+              <ArrowRight size={14} />
+            </a>
+          </div>
+        </section>
+      )}
       <p className="muted">Free includes {Number(usage?.limits?.tokens||100000).toLocaleString()} tokens for 30 days, once per account. Subscription token allowances renew with subscription payments.</p>
       <section className="panel usage-panel billing-page-section">
         <h3>Token credits</h3>
@@ -2309,6 +2950,12 @@ function Billing({
           <div><span>Subscription tokens</span><strong>{Number(usage?.subscription_tokens ?? 0).toLocaleString()} available <small>of {Number(usage?.limits?.tokens ?? 0).toLocaleString()}</small></strong></div>
           <div className="meter"><i style={{width: `${Math.min(100, Number(usage?.limits?.tokens) ? Number(usage?.subscription_tokens ?? 0) / Number(usage?.limits?.tokens) * 100 : 0)}%`}} /></div>
           <p>Used first for requests. Top-up balance is used after these credits run out.</p>
+        </div>
+        <div className="workspace-token-limit">
+          <div>
+            <span>Website crawl &amp; product catalog limits</span>
+            <strong>{Number(usage?.limits?.crawl_pages ?? 5).toLocaleString()} pages/site · {Number(usage?.limits?.catalog_products ?? 10).toLocaleString()} mapped products</strong>
+          </div>
         </div>
         <div className="workspace-token-limit"><div><span>Top-up tokens</span><strong>{Number(usage?.topup_tokens ?? 0).toLocaleString()} available</strong></div></div>
       </div>

@@ -95,6 +95,7 @@ class Document(Base):
     error = Column(Text, nullable=True)
     chunk_count = Column(Integer, default=0)
     processing_at = Column(Float, default=0)
+    crawl_meta = Column(JSON, default=dict)
     created_at = Column(String, default=now)
 
 class Chunk(Base):
@@ -446,6 +447,75 @@ class FaqItem(Base):
     category = Column(String, nullable=False, default='General')
     position = Column(Integer, nullable=False, default=0)
     published = Column(Integer, nullable=False, default=1)
+    created_at = Column(String, default=now, nullable=False)
+    updated_at = Column(String, default=now, nullable=False)
+
+
+class CustomPlan(Base):
+    __tablename__ = 'custom_plans'
+    id = Column(String, primary_key=True, default=uid)
+    user_id = Column(String, ForeignKey('users.id'), unique=True, nullable=False, index=True)
+    name = Column(String, nullable=False, default='Custom Plan')
+    amount = Column(Float, nullable=False)
+    currency = Column(String, nullable=False, default='INR')
+    interval = Column(String, nullable=False, default='month')
+    interval_count = Column(Integer, nullable=False, default=1)
+    bots = Column(Integer, nullable=False, default=5)
+    documents = Column(Integer, nullable=False, default=50)
+    tokens = Column(Integer, nullable=False, default=5000000)
+    crawl_pages = Column(Integer, nullable=False, default=100)
+    catalog_products = Column(Integer, nullable=False, default=500)
+    integrations = Column(JSON, default=list, nullable=False)
+    features = Column(JSON, default=list, nullable=False)
+    razorpay_plan_id = Column(String, nullable=False, default='')
+    status = Column(String, nullable=False, default='ready', index=True)
+    notes = Column(Text, nullable=False, default='')
+    created_by = Column(String, nullable=True)
+    created_at = Column(String, default=now, nullable=False)
+    updated_at = Column(String, default=now, nullable=False)
+
+
+class CustomPlanRequest(Base):
+    __tablename__ = 'custom_plan_requests'
+    __table_args__ = (Index('ix_custom_plan_requests_updated', 'updated_at'),)
+    id = Column(String, primary_key=True, default=uid)
+    user_id = Column(String, ForeignKey('users.id'), nullable=True, index=True)
+    name = Column(String, nullable=False)
+    email = Column(String, nullable=False, index=True)
+    phone = Column(String, nullable=False)
+    company = Column(String, nullable=False, default='')
+    message = Column(Text, nullable=False, default='')
+    desired_bots = Column(Integer, nullable=True)
+    desired_documents = Column(Integer, nullable=True)
+    desired_tokens = Column(Integer, nullable=True)
+    desired_integrations = Column(JSON, default=list, nullable=False)
+    desired_features = Column(JSON, default=list, nullable=False)
+    source = Column(String, nullable=False, default='plans_page')
+    status = Column(String, nullable=False, default='pending', index=True)
+    admin_unread = Column(Integer, nullable=False, default=1)
+    admin_notes = Column(Text, nullable=False, default='')
+    custom_plan_id = Column(String, ForeignKey('custom_plans.id'), nullable=True)
+    created_at = Column(String, default=now, nullable=False)
+    updated_at = Column(String, default=now, nullable=False)
+
+
+class CatalogProduct(Base):
+    __tablename__ = 'catalog_products'
+    __table_args__ = (Index('ix_catalog_products_bot_updated', 'bot_id', 'updated_at'),)
+    id = Column(String, primary_key=True, default=uid)
+    bot_id = Column(String, ForeignKey('bots.id'), nullable=False, index=True)
+    document_id = Column(String, ForeignKey('documents.id'), nullable=True, index=True)
+    external_id = Column(String, nullable=False, default='')
+    title = Column(String, nullable=False)
+    price = Column(String, nullable=False, default='')
+    currency = Column(String, nullable=False, default='')
+    availability = Column(String, nullable=False, default='')
+    category = Column(String, nullable=False, default='')
+    variants = Column(JSON, default=list, nullable=False)
+    image_url = Column(Text, nullable=False, default='')
+    product_url = Column(Text, nullable=False, default='')
+    description = Column(Text, nullable=False, default='')
+    source_platform = Column(String, nullable=False, default='website')
     created_at = Column(String, default=now, nullable=False)
     updated_at = Column(String, default=now, nullable=False)
 

@@ -33,7 +33,7 @@ from .guardrails import moderate_input
 from .ingestion import eval_bot, fetch_url, fetch_url_with_products, parse_file
 
 _DEFAULT_SANDBOX_FETCH_URL = fetch_url
-from .plan_catalog import get_plan_limits
+from .plan_catalog import get_plan_limits, get_user_plan_limits
 from .providers import embedding_model, embeddings, retrieve_bot_context
 from .rag import chunk_text
 from .security import client_ip, current_user, digest, password_hash, rate_limit
@@ -746,7 +746,7 @@ def claim_sandbox(body: SandboxClaimInput, request: Request, response: Response,
             raise HTTPException(403, 'Your Free plan has ended. Add top-up tokens or choose a paid plan.')
         bot_limit = 1
     else:
-        bot_limit = get_plan_limits(db, user.plan)['bots']
+        bot_limit = get_user_plan_limits(db, user)['bots']
 
     if db.query(Bot).filter_by(user_id=user.id).count() >= bot_limit:
         raise HTTPException(403, 'Agent limit reached on your current plan. Upgrade or remove an existing agent to save this sandbox.')

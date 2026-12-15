@@ -1,16 +1,29 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Maximize2, Minimize2, RotateCcw, Scissors, X, ZoomIn, ZoomOut } from "lucide-react";
+import {
+  Check,
+  FlipHorizontal2,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  RotateCw,
+  Scissors,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 
 type Bounds = { sx: number; sy: number; sw: number; sh: number };
-type BgMode = "transparent" | "white";
+type BgMode = "transparent" | "white" | "accent";
+export type CropVariant = "logo" | "launcher";
 
 const CROP_STAGE_SIZE = 280;
 const PREVIEW_AVATAR_SIZE = 44;
+const LAUNCHER_PREVIEW_SIZE = 54;
 const OUTPUT_SIZE = 512;
 
-/** Detect non-background bounding box so logos with wide uniform padding can be trimmed cleanly. */
+/** Detect non-background bounding box so icons or logos with wide padding can be trimmed cleanly. */
 function detectTrimBounds(img: HTMLImageElement): Bounds {
   const sw = img.naturalWidth;
   const sh = img.naturalHeight;
@@ -71,12 +84,16 @@ function detectTrimBounds(img: HTMLImageElement): Bounds {
 
 export default function LogoCropModal({
   file,
+  variant = "logo",
+  accentColor = "#d6ff63",
   uploading = false,
   error = "",
   onCancel,
   onConfirm,
 }: {
   file: File;
+  variant?: CropVariant;
+  accentColor?: string;
   uploading?: boolean;
   error?: string;
   onCancel: () => void;
@@ -92,9 +109,19 @@ export default function LogoCropModal({
   const [trimBounds, setTrimBounds] = useState<Bounds | null>(null);
   const [trimmed, setTrimmed] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [rotation, setRotation] = useState(0);
+  const [flipX, setFlipX] = useState(false);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [bgMode, setBgMode] = useState<BgMode>("transparent");
+  const [circleClip, setCircleClip] = useState(variant === "launcher");
   const [processing, setProcessing] = useState(false);
+
+  const isLauncher = variant === "launcher";
+  const safeAccent = /^#[0-9a-f]{6}$/i.test(accentColor) ? accentColor : "#d6ff63";
+
+  useEffect(() => {
+    setCircleClip(variant === "launcher");
+  }, [variant]);
 
   useEffect(() => {
     let active = true;
@@ -105,7 +132,9 @@ export default function LogoCropModal({
       const detected = detectTrimBounds(image);
       const hasNoticeableMargins =
         detected.sw < image.naturalWidth * 0.92 || detected.sh < image.naturalHeight * 0.92;
-      const initialBounds = hasNoticeableMargins ? detected : { sx: 0, sy: 0, sw: image.naturalWidth, sh: image.naturalHeight };
+      const initialBounds = hasNoticeableMargins
+        ? detected
+        : { sx: 0, sy: 0, sw: image.naturalWidth, sh: image.naturalHeight };
       const ratio = Math.max(initialBounds.sw / initialBounds.sh, initialBounds.sh / initialBounds.sw);
       const fitScale = Math.min(CROP_STAGE_SIZE / initialBounds.sw, CROP_STAGE_SIZE / initialBounds.sh);
       const fillScale = Math.max(CROP_STAGE_SIZE / initialBounds.sw, CROP_STAGE_SIZE / initialBounds.sh);
@@ -115,6 +144,8 @@ export default function LogoCropModal({
       setTrimBounds(detected);
       setTrimmed(hasNoticeableMargins);
       setZoom(Number(initialZoom.toFixed(3)));
+      setRotation(0);
+      setFlipX(false);
       setOffset({ x: 0, y: 0 });
       setLoadError("");
     };
@@ -151,25 +182,24 @@ export default function LogoCropModal({
     const fillScale = Math.max(CROP_STAGE_SIZE / activeBounds.sw, CROP_STAGE_SIZE / activeBounds.sh);
     return Number((fillScale / fitScale).toFixed(3));
   }, [activeBounds, fitScale]);
-  const maxZoom = Math.max(4, Number((fillZoom * 3).toFixed(2)));
-  const minZoom = 0.6;
+  const maxZoom = Math.max(5, Number((fillZoom * 3.5).toFixed(2)));
+  const minZoom = 0.5;
 
   const clampOffset = useCallback(
     (nextX: number, nextY: number, nextZoom: number) => {
-      const drawW = activeBounds.sw * fitScale * nextZoom;
-      const drawH = activeBounds.sh * fitScale * nextZoom;
-      const maxX = Math.max(CROP_STAGE_SIZE * 0.42, drawW * 0.5);
-      const maxY = Math.max(CROP_STAGE_SIZE * 0.42, drawH * 0.5);
+      const span = Math.max(activeBounds.sw, activeBounds.sh) * fitScale * nextZoom;
+      const limit = Math.max(CROP_STAGE_SIZE * 0.45, span * 0.55);
       return {
-        x: Math.max(-maxX, Math.min(maxX, nextX)),
-        y: Math.max(-maxY, Math.min(maxY, nextY)),
+        x: Math.max(-limit, Math.min(limit, nextX)),
+        y: Math.max(-limit, Math.min(limit, nextY)),
       };
     },
     [activeBounds, fitScale],
   );
 
   const drawCropped = useCallback(
-    (canvas: HTMLCanvasElement | null, pixelSize: number) => {
+    (canvas: HTMLCanvasElement | null, pixelSize: number, opts?: { clipToCircle?: boolean }) => {
+      const clipToCircle = Boolean(opts?.clipToCircle);
       if (!canvas || !img) return;
       if (canvas.width !== pixelSize || canvas.height !== pixelSize) {
         canvas.width = pixelSize;
@@ -182,13 +212,32 @@ export default function LogoCropModal({
       const pxScale = fitScale * zoom;
       const drawW = activeBounds.sw * pxScale * factor;
       const drawH = activeBounds.sh * pxScale * factor;
-      const dx = ((CROP_STAGE_SIZE - activeBounds.sw * pxScale) / 2 + offset.x) * factor;
-      const dy = ((CROP_STAGE_SIZE - activeBounds.sh * pxScale) / 2 + offset.y) * factor;
+      const centerX = pixelSize / 2 + offset.x * factor;
+      const centerY = pixelSize / 2 + offset.y * factor;
 
       ctx.clearRect(0, 0, pixelSize, pixelSize);
+      ctx.save();
+      if (clipToCircle) {
+        ctx.beginPath();
+        ctx.arc(pixelSize / 2, pixelSize / 2, pixelSize / 2, 0, Math.PI * 2);
+        ctx.closePath();
+        ctx.clip();
+      }
+
       if (bgMode === "white") {
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, pixelSize, pixelSize);
+      } else if (bgMode === "accent") {
+        ctx.fillStyle = safeAccent;
+        ctx.fillRect(0, 0, pixelSize, pixelSize);
+      }
+
+      ctx.translate(centerX, centerY);
+      if (rotation) {
+        ctx.rotate((rotation * Math.PI) / 180);
+      }
+      if (flipX) {
+        ctx.scale(-1, 1);
       }
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
@@ -198,27 +247,36 @@ export default function LogoCropModal({
         activeBounds.sy,
         activeBounds.sw,
         activeBounds.sh,
-        dx,
-        dy,
+        -drawW / 2,
+        -drawH / 2,
         drawW,
         drawH,
       );
+      ctx.restore();
     },
-    [img, activeBounds, fitScale, zoom, offset, bgMode],
+    [img, activeBounds, fitScale, zoom, rotation, flipX, offset, bgMode, safeAccent],
   );
 
   useEffect(() => {
     if (!img) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     drawCropped(stageCanvasRef.current, Math.round(CROP_STAGE_SIZE * dpr));
-    drawCropped(squarePreviewRef.current, Math.round(PREVIEW_AVATAR_SIZE * dpr));
-    drawCropped(circlePreviewRef.current, Math.round(PREVIEW_AVATAR_SIZE * dpr));
-  }, [img, drawCropped]);
+    const thumbSize = isLauncher ? LAUNCHER_PREVIEW_SIZE : PREVIEW_AVATAR_SIZE;
+    drawCropped(squarePreviewRef.current, Math.round(thumbSize * dpr), { clipToCircle: isLauncher && circleClip });
+    drawCropped(circlePreviewRef.current, Math.round(thumbSize * dpr), { clipToCircle: true });
+  }, [img, drawCropped, isLauncher, circleClip]);
 
   function applyZoom(nextZoom: number) {
     const clampedZoom = Math.max(minZoom, Math.min(maxZoom, Number(nextZoom.toFixed(3))));
     setZoom(clampedZoom);
     setOffset((prev) => clampOffset(prev.x, prev.y, clampedZoom));
+  }
+
+  function resetFraming() {
+    setZoom(fillZoom <= 1.25 ? fillZoom : 1);
+    setRotation(0);
+    setFlipX(false);
+    setOffset({ x: 0, y: 0 });
   }
 
   function toggleTrim() {
@@ -240,10 +298,10 @@ export default function LogoCropModal({
     setProcessing(true);
     try {
       const out = document.createElement("canvas");
-      drawCropped(out, OUTPUT_SIZE);
+      drawCropped(out, OUTPUT_SIZE, { clipToCircle: isLauncher && circleClip });
       const blob = await new Promise<Blob>((resolve, reject) => {
         out.toBlob(
-          (result) => (result ? resolve(result) : reject(new Error("Could not create the cropped PNG logo."))),
+          (result) => (result ? resolve(result) : reject(new Error("Could not create the cropped PNG image."))),
           "image/png",
         );
       });
@@ -278,16 +336,20 @@ export default function LogoCropModal({
           className="app-dialog-close"
           onClick={onCancel}
           disabled={busy}
-          aria-label="Close logo cropper"
+          aria-label="Close image cropper"
         >
           <X size={17} />
         </button>
 
         <div className="logo-crop-header">
           <div>
-            <span className="eyebrow">AGENT LOGO</span>
-            <h2 id="logo-crop-title">Crop &amp; frame your logo</h2>
-            <p>Drag to center and zoom to fit cleanly inside the 1:1 chat avatar.</p>
+            <span className="eyebrow">{isLauncher ? "CHAT LAUNCHER ICON" : "AGENT LOGO"}</span>
+            <h2 id="logo-crop-title">{isLauncher ? "Crop & frame launcher icon" : "Crop & frame your logo"}</h2>
+            <p>
+              {isLauncher
+                ? "Drag, zoom, or rotate to fit perfectly inside the circular floating chat launcher button."
+                : "Drag, zoom, or rotate to fit cleanly inside the 1:1 chat header avatar."}
+            </p>
           </div>
         </div>
 
@@ -339,27 +401,44 @@ export default function LogoCropModal({
                 <canvas ref={stageCanvasRef} className="logo-crop-canvas" />
                 <div className="logo-crop-overlay" aria-hidden="true">
                   <div className="logo-crop-grid" />
-                  <div className="logo-crop-circle-guide" />
+                  <div className={`logo-crop-circle-guide${isLauncher && circleClip ? " is-masked" : ""}`} />
                 </div>
               </div>
 
               <aside className="logo-crop-sidebar">
                 <div className="logo-crop-previews">
-                  <span>CHAT HEADER PREVIEW</span>
-                  <div className="logo-crop-preview-row">
-                    <div>
-                      <canvas ref={squarePreviewRef} className="logo-crop-thumb rounded" />
-                      <small>Rounded</small>
+                  <span>{isLauncher ? "FLOATING LAUNCHER PREVIEW" : "CHAT HEADER PREVIEW"}</span>
+                  {isLauncher ? (
+                    <div className="logo-crop-preview-row">
+                      <div className="launcher-preview-chip-wrap">
+                        <div className="launcher-preview-btn" style={{ background: safeAccent }}>
+                          <canvas ref={circlePreviewRef} className="logo-crop-thumb circle is-launcher" />
+                        </div>
+                        <small>On widget bubble</small>
+                      </div>
+                      <div className="launcher-preview-chip-wrap">
+                        <div className="launcher-preview-btn is-dark">
+                          <canvas ref={squarePreviewRef} className={`logo-crop-thumb is-launcher ${circleClip ? "circle" : "rounded"}`} />
+                        </div>
+                        <small>Dark surface</small>
+                      </div>
                     </div>
-                    <div>
-                      <canvas ref={circlePreviewRef} className="logo-crop-thumb circle" />
-                      <small>Circle</small>
+                  ) : (
+                    <div className="logo-crop-preview-row">
+                      <div>
+                        <canvas ref={squarePreviewRef} className="logo-crop-thumb rounded" />
+                        <small>Rounded</small>
+                      </div>
+                      <div>
+                        <canvas ref={circlePreviewRef} className="logo-crop-thumb circle" />
+                        <small>Circle</small>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
 
                 <div className="logo-crop-quick-actions">
-                  <span>FRAMING</span>
+                  <span>FRAMING &amp; ROTATE</span>
                   <div className="logo-crop-chip-group">
                     <button
                       type="button"
@@ -383,6 +462,32 @@ export default function LogoCropModal({
                     >
                       <Maximize2 size={13} /> Fill
                     </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy || !img}
+                      title="Rotate 90° left"
+                      onClick={() => setRotation((r) => (r - 90 + 360) % 360)}
+                    >
+                      <RotateCcw size={13} /> -90°
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy || !img}
+                      title="Rotate 90° right"
+                      onClick={() => setRotation((r) => (r + 90) % 360)}
+                    >
+                      <RotateCw size={13} /> +90°
+                    </button>
+                    <button
+                      type="button"
+                      className={`secondary${flipX ? " active" : ""}`}
+                      disabled={busy || !img}
+                      onClick={() => setFlipX((v) => !v)}
+                    >
+                      <FlipHorizontal2 size={13} /> Flip
+                    </button>
                     {canTrim && (
                       <button
                         type="button"
@@ -397,18 +502,15 @@ export default function LogoCropModal({
                       type="button"
                       className="secondary"
                       disabled={busy || !img}
-                      onClick={() => {
-                        setZoom(1);
-                        setOffset({ x: 0, y: 0 });
-                      }}
+                      onClick={resetFraming}
                     >
-                      <RotateCcw size={13} /> Center
+                      Reset
                     </button>
                   </div>
                 </div>
 
                 <div className="logo-crop-quick-actions">
-                  <span>BACKGROUND</span>
+                  <span>BACKGROUND {isLauncher ? "& SHAPE" : ""}</span>
                   <div className="logo-crop-chip-group">
                     <button
                       type="button"
@@ -426,41 +528,76 @@ export default function LogoCropModal({
                     >
                       White
                     </button>
+                    <button
+                      type="button"
+                      className={`secondary${bgMode === "accent" ? " active" : ""}`}
+                      disabled={busy}
+                      onClick={() => setBgMode("accent")}
+                    >
+                      <span className="crop-swatch-dot" style={{ background: safeAccent }} /> Accent
+                    </button>
+                    {isLauncher && (
+                      <button
+                        type="button"
+                        className={`secondary${circleClip ? " active" : ""}`}
+                        disabled={busy}
+                        onClick={() => setCircleClip((v) => !v)}
+                      >
+                        Circle cutout
+                      </button>
+                    )}
                   </div>
                 </div>
               </aside>
             </div>
 
-            <div className="logo-crop-zoom-bar">
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Zoom out"
-                disabled={busy || zoom <= minZoom}
-                onClick={() => applyZoom(zoom - 0.15)}
-              >
-                <ZoomOut size={15} />
-              </button>
-              <input
-                type="range"
-                aria-label="Logo zoom"
-                min={minZoom}
-                max={maxZoom}
-                step={0.02}
-                value={zoom}
-                disabled={busy || !img}
-                onChange={(event) => applyZoom(Number(event.target.value))}
-              />
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Zoom in"
-                disabled={busy || zoom >= maxZoom}
-                onClick={() => applyZoom(zoom + 0.15)}
-              >
-                <ZoomIn size={15} />
-              </button>
-              <span className="logo-crop-zoom-value">{Math.round(zoom * 100)}%</span>
+            <div className="logo-crop-sliders">
+              <div className="logo-crop-zoom-bar">
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Zoom out"
+                  disabled={busy || zoom <= minZoom}
+                  onClick={() => applyZoom(zoom - 0.15)}
+                >
+                  <ZoomOut size={15} />
+                </button>
+                <input
+                  type="range"
+                  aria-label="Image zoom"
+                  min={minZoom}
+                  max={maxZoom}
+                  step={0.02}
+                  value={zoom}
+                  disabled={busy || !img}
+                  onChange={(event) => applyZoom(Number(event.target.value))}
+                />
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Zoom in"
+                  disabled={busy || zoom >= maxZoom}
+                  onClick={() => applyZoom(zoom + 0.15)}
+                >
+                  <ZoomIn size={15} />
+                </button>
+                <span className="logo-crop-zoom-value">{Math.round(zoom * 100)}%</span>
+              </div>
+
+              <div className="logo-crop-zoom-bar">
+                <span className="logo-crop-slider-label">Angle</span>
+                <input
+                  type="range"
+                  aria-label="Image rotation"
+                  min={-180}
+                  max={180}
+                  step={1}
+                  value={rotation > 180 ? rotation - 360 : rotation}
+                  disabled={busy || !img}
+                  onChange={(event) => setRotation(Number(event.target.value))}
+                />
+                <span className="logo-crop-zoom-value">{rotation > 180 ? rotation - 360 : rotation}°</span>
+              </div>
             </div>
           </>
         )}
@@ -482,7 +619,7 @@ export default function LogoCropModal({
               disabled={busy || !img}
               onClick={() => void handleConfirm()}
             >
-              {busy ? "Uploading to S3…" : "Crop & upload to S3"} <Check size={14} />
+              {busy ? "Saving cropped image…" : isLauncher ? "Crop & apply launcher icon" : "Crop & save logo"} <Check size={14} />
             </button>
           )}
         </div>

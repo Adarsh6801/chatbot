@@ -34,6 +34,13 @@ def _run_migrations():
         doc_columns = {c['name'] for c in inspect(connection).get_columns('documents')}
         if 'processing_at' not in doc_columns:
             connection.execute(text('ALTER TABLE documents ADD COLUMN processing_at FLOAT DEFAULT 0'))
+        if 'crawl_meta' not in doc_columns:
+            connection.execute(text("ALTER TABLE documents ADD COLUMN crawl_meta JSON"))
+        custom_plan_columns = {c['name'] for c in inspect(connection).get_columns('custom_plans')}
+        if 'crawl_pages' not in custom_plan_columns:
+            connection.execute(text('ALTER TABLE custom_plans ADD COLUMN crawl_pages INTEGER NOT NULL DEFAULT 100'))
+        if 'catalog_products' not in custom_plan_columns:
+            connection.execute(text('ALTER TABLE custom_plans ADD COLUMN catalog_products INTEGER NOT NULL DEFAULT 500'))
         user_columns={c['name'] for c in inspect(connection).get_columns('users')}
         for field,kind,default in [('avatar_url','TEXT',"''"),('bio','TEXT',"''"),('company','VARCHAR',"''"),('google_sub','VARCHAR','NULL')]:
             if field not in user_columns: connection.execute(text(f'ALTER TABLE users ADD COLUMN {field} {kind} DEFAULT {default}'))
@@ -85,6 +92,8 @@ def _run_migrations():
         connection.execute(text('INSERT INTO schema_versions (version) VALUES (11) ON CONFLICT (version) DO NOTHING'))
         connection.execute(text('INSERT INTO schema_versions (version) VALUES (12) ON CONFLICT (version) DO NOTHING'))
         connection.execute(text('INSERT INTO schema_versions (version) VALUES (13) ON CONFLICT (version) DO NOTHING'))
+        connection.execute(text('INSERT INTO schema_versions (version) VALUES (14) ON CONFLICT (version) DO NOTHING'))
+        connection.execute(text('INSERT INTO schema_versions (version) VALUES (15) ON CONFLICT (version) DO NOTHING'))
     with Session() as db:
         from .site_bot_seed import ensure_site_bot_seeded
         from .site_pages import ensure_site_pages_seeded

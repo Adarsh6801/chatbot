@@ -74,6 +74,14 @@ async def google_callback(request:Request, code:str='', state:str='', db=Depends
     except IntegrityError:
         db.rollback()
         raise HTTPException(409,'That Google account is already connected. Please sign in again.')
+    if is_new_user:
+        from sqlalchemy import func
+        from .database import CustomPlanRequest
+        db.query(CustomPlanRequest).filter(
+            CustomPlanRequest.user_id.is_(None),
+            func.lower(CustomPlanRequest.email) == email.lower(),
+        ).update({CustomPlanRequest.user_id: user.id}, synchronize_session=False)
+        db.commit()
     admin_login=request.cookies.get('af_oauth_admin')=='1'
     response=RedirectResponse(os.getenv('ADMIN_WEB_ORIGIN','http://localhost:3001') if admin_login else PUBLIC_WEB_URL + '/agents')
     from .main import set_session

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session as DBSession
 
 from .database import Bot, Conversation, Document, Flag, Message, User, Workflow, get_db, now
 from .ingestion import ingest
-from .plan_catalog import get_plan_limits
+from .plan_catalog import get_plan_limits, get_user_plan_limits, user_has_feature
 from .security import current_user, owned_bot
 from .slack import notify_agent_created
 from .workers import dispatch
@@ -492,6 +492,8 @@ class CreateFromPersonaInput(BaseModel):
     source_url: str | None = Field(default=None, max_length=2000)
     source_text: str | None = Field(default=None, max_length=200_000)
     enable_workflow: bool = True
+    crawl_site: bool = True
+    map_products: bool | None = None
 
     @field_validator('persona_id')
     @classmethod
@@ -540,7 +542,7 @@ async def create_bot_from_persona(
             raise HTTPException(403, 'Your Free plan has ended. Add top-up tokens or choose a paid plan.')
         bot_limit = 1
     else:
-        bot_limit = get_plan_limits(db, user.plan)['bots']
+        bot_limit = get_user_plan_limits(db, user)['bots']
     if db.query(Bot).filter_by(user_id=user.id).count() >= bot_limit:
         raise HTTPException(403, 'Agent limit reached. Upgrade your plan to create more agents.')
 
@@ -611,7 +613,16 @@ async def create_bot_from_persona(
     if source_url:
         parsed_url = urlparse(source_url)
         url_label = f'{parsed_url.hostname or "Website"}{parsed_url.path if parsed_url.path not in ("", "/") else ""}'
-        doc = Document(bot_id=bot.id, name=url_label[:200], source_type='url', source_uri=source_url, content='')
+        default_map_products = bp['id'] in ('ecommerce', 'product')
+        should_map_products = body.map_products if body.map_products is not None else default_map_products
+        doc = Document(
+            bot_id=bot.id,
+            name=url_label[:200],
+            source_type='url',
+            source_uri=source_url,
+            content='',
+            crawl_meta={'crawl_site': bool(body.crawl_site), 'map_products': bool(should_map_products)},
+        )
     elif source_text:
         doc = Document(bot_id=bot.id, name=f'{agent_name} knowledge', source_type='text', source_uri='', content=source_text)
     else:
@@ -679,6 +690,8 @@ async def create_bot_from_persona(
 def bot_leads(bot_id: str, db: DBSession = Depends(get_db), user: User = Depends(current_user)):
     """Extract captured visitor details & workflow variables (name, email, phone, need, order_id) as a Lead Inbox."""
     owned_bot(db, bot_id, user)
+    if not user_has_feature(db, user, 'lead_inbox'):
+        raise HTTPException(403, 'Lead Inbox is not enabled on your current custom plan.')
     convs = db.query(Conversation).filter_by(bot_id=bot_id).order_by(Conversation.created_at.desc()).limit(200).all()
     leads = []
     for conv in convs:
@@ -712,6 +725,8 @@ def bot_leads(bot_id: str, db: DBSession = Depends(get_db), user: User = Depends
 def bot_roi_summary(bot_id: str, minutes_per_chat: int = 4, db: DBSession = Depends(get_db), user: User = Depends(current_user)):
     """Calculate business productivity & weekly ROI digest metrics for owners."""
     bot = owned_bot(db, bot_id, user)
+    if not user_has_feature(db, user, 'lead_inbox'):
+        raise HTTPException(403, 'ROI Digest is not enabled on your current custom plan.')
     minutes_per_chat = max(1, min(30, int(minutes_per_chat)))
     assistant_msgs = db.query(Message).filter_by(bot_id=bot_id, role='assistant').all()
     total_replies = len(assistant_msgs)

@@ -17,8 +17,9 @@
         const style = document.createElement('style');
         style.textContent =
           ':host{position:fixed;bottom:22px;'+side+':22px;z-index:2147483000;font-family:Arial,sans-serif}' +
-          'button.af-launcher{width:54px;height:54px;border:0;border-radius:50%;background:'+color+';color:#273b2c;font-size:25px;cursor:pointer;box-shadow:0 4px 20px #0002;display:grid;place-items:center}' +
+          'button.af-launcher{width:54px;height:54px;border:0;border-radius:50%;background:'+color+';color:#273b2c;font-size:25px;cursor:pointer;box-shadow:0 4px 20px #0002;display:grid;place-items:center;padding:0;overflow:hidden}' +
           'button.af-launcher svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}' +
+          'button.af-launcher img.af-launcher-img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}' +
           'iframe{position:absolute;bottom:68px;'+side+':0;width:380px;height:600px;max-width:calc(100vw - 28px);max-height:calc(100dvh - 110px);border:1px solid #dce4d0;border-radius:18px;box-shadow:0 12px 60px #0002;background:#f8faf3}' +
           'iframe[hidden]{display:none}' +
           '.af-nudge{position:absolute;bottom:68px;'+side+':0;width:270px;max-width:calc(100vw - 44px);background:#fff;color:#222a21;border:1px solid #dce4d0;border-radius:14px;padding:12px 32px 12px 14px;box-shadow:0 10px 35px #0002;font-size:13px;line-height:1.45;cursor:pointer;animation:afPop .22s ease-out}' +
@@ -47,7 +48,27 @@
           headset: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14v-3a9 9 0 0 1 18 0v3"/><path d="M5 14h2a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2Zm14 0h-2a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2Z"/></svg>'
         };
         const launcherIcon = icons[bot.widget_config.launcher_icon] || icons.sparkle;
-        button.innerHTML = launcherIcon;
+        const customIconUrl =
+          bot.widget_config.launcher_icon === 'custom' &&
+          typeof bot.widget_config.launcher_icon_image === 'string' &&
+          /^https?:\/\//i.test(bot.widget_config.launcher_icon_image)
+            ? bot.widget_config.launcher_icon_image
+            : '';
+
+        function renderLauncherClosed() {
+          if (customIconUrl) {
+            const img = document.createElement('img');
+            img.className = 'af-launcher-img';
+            img.src = customIconUrl;
+            img.alt = '';
+            img.onerror = function () { button.innerHTML = launcherIcon; };
+            button.replaceChildren(img);
+          } else {
+            button.innerHTML = launcherIcon;
+          }
+        }
+
+        renderLauncherClosed();
         button.setAttribute('aria-label', 'Open chat with ' + bot.name);
         button.setAttribute('aria-expanded', 'false');
 
@@ -69,7 +90,7 @@
           nudge.onclick = function () {
             nudge.hidden = true;
             frame.hidden = false;
-            button.innerHTML = '×';
+            button.textContent = '×';
             button.setAttribute('aria-expanded', 'true');
           };
           setTimeout(function () { if (frame.hidden) nudge.hidden = false; }, 3500);
@@ -78,7 +99,11 @@
         button.onclick = () => {
           nudge.hidden = true;
           frame.hidden = !frame.hidden;
-          button.innerHTML = frame.hidden ? launcherIcon : '×';
+          if (frame.hidden) {
+            renderLauncherClosed();
+          } else {
+            button.textContent = '×';
+          }
           button.setAttribute('aria-expanded',String(!frame.hidden));
         };
         shadow.append(style,frame,nudge,button);

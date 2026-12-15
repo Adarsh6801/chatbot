@@ -15,6 +15,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from .database import get_db, Workflow, WorkflowApiLog, BotActivityLog, Bot, Chunk, Document, now
+from .plan_catalog import user_has_feature
 from .security import current_user, owned_bot, rate_limit
 from .rag import words, generate
 from .guardrails import detect_prompt_injection, moderate_input, sanitize_output
@@ -386,14 +387,18 @@ def api_logs(bot_id:str,hours:int=24,status:str='all',event_type:str='all',limit
 
 @router.put('')
 def save(bot_id:str,body:SaveInput,db=Depends(get_db),user=Depends(current_user)):
-    owned_bot(db,bot_id,user);validate_graph(body.graph);w=get_workflow(db,bot_id)
+    owned_bot(db,bot_id,user)
+    if not user_has_feature(db,user,'workflows'): raise HTTPException(403,'Workflow Studio is not enabled on your current custom plan.')
+    validate_graph(body.graph);w=get_workflow(db,bot_id)
     w.draft=secure_graph(body.graph,w.draft);w.updated_at=now();db.commit()
     record_bot_log(db,bot_id,'dashboard',None,{'event_type':'workflow_saved','severity':'info','title':'Workflow draft saved','details':{'node_count':len(body.graph.get('nodes',[])),'edge_count':len(body.graph.get('edges',[]))}})
     return {'graph':public_graph(w.draft),'updated_at':w.updated_at}
 
 @router.post('/publish')
 def publish(bot_id:str,db=Depends(get_db),user=Depends(current_user)):
-    owned_bot(db,bot_id,user);w=get_workflow(db,bot_id);validate_graph(w.draft,publish=True)
+    owned_bot(db,bot_id,user)
+    if not user_has_feature(db,user,'workflows'): raise HTTPException(403,'Workflow Studio is not enabled on your current custom plan.')
+    w=get_workflow(db,bot_id);validate_graph(w.draft,publish=True)
     w.published_graph=copy.deepcopy(w.draft);w.version+=1;w.enabled=1;w.updated_at=now();db.commit()
     record_bot_log(db,bot_id,'dashboard',None,{'event_type':'workflow_published','severity':'info','title':'Workflow published','details':{'version':w.version,'node_count':len(w.published_graph.get('nodes',[]))}})
     return {'enabled':True,'version':w.version}

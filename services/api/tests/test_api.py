@@ -223,3 +223,57 @@ def test_widget_logo_upload_and_cache_busted_urls(owner, bot, monkeypatch):
     removed = owner.patch(f'/api/v1/bots/{bot["id"]}', json={'widget_config': {**fetched_bot['widget_config'], 'logo': ''}})
     assert removed.status_code == 200
     assert owner.get(f'/api/v1/public/bots/{bot["slug"]}').json()['widget_config']['logo'] == ''
+
+
+
+def test_widget_launcher_icon_upload_local_and_public_widget(owner, bot, monkeypatch):
+    import tempfile
+    from pathlib import Path
+
+    monkeypatch.delenv('S3_BUCKET', raising=False)
+    with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as upload_dir:
+        monkeypatch.setenv('UPLOAD_DIR', upload_dir)
+
+        png_icon = b'\x89PNG\r\n\x1a\ncropped-launcher-icon'
+        up = owner.post(
+            f'/api/v1/bots/{bot["id"]}/widget/launcher-icon',
+            files={'file': ('launcher-icon.png', png_icon, 'image/png')},
+        )
+        assert up.status_code == 200, up.text
+        body = up.json()
+        assert body['launcher_icon'] == 'custom'
+        assert body['launcher_icon_image'].startswith(f"local://agent-assets/{bot['id']}/launchers/")
+        assert '?v=' in body['launcher_icon_url']
+
+        # Owner endpoint serves cropped launcher icon bytes with cache-control
+        owner_img = owner.get(body['launcher_icon_url'].replace(str(owner.base_url), ''))
+        assert owner_img.status_code == 200 and owner_img.content == png_icon
+        assert 'max-age=3600' in owner_img.headers['cache-control']
+
+        # Publish bot and verify public/widget endpoint rewrites launcher_icon_image to public asset URL
+        pub_patch = owner.patch(f'/api/v1/bots/{bot["id"]}', json={'published': True})
+        assert pub_patch.status_code == 200
+        pub_widget = owner.get(f'/api/v1/public/widget/{bot["public_key"]}').json()
+        wcfg = pub_widget['widget_config']
+        assert wcfg['launcher_icon'] == 'custom'
+        assert f'/api/v1/public/bots/{bot["public_key"]}/launcher-icon?v=' in wcfg['launcher_icon_image']
+
+        pub_img = owner.get(wcfg['launcher_icon_image'].replace(str(owner.base_url), ''))
+        assert pub_img.status_code == 200 and pub_img.content == png_icon
+
+        # Reject non-png/spoofed file
+        bad = owner.post(
+            f'/api/v1/bots/{bot["id"]}/widget/launcher-icon',
+            files={'file': ('evil.png', b'not-a-real-png', 'image/png')},
+        )
+        assert bad.status_code == 422
+
+        # Switching back to preset removes custom selection while preserving or clearing cleanly
+        fetched = owner.get(f'/api/v1/bots/{bot["id"]}').json()
+        switched = owner.patch(
+            f'/api/v1/bots/{bot["id"]}',
+            json={'widget_config': {**fetched['widget_config'], 'launcher_icon': 'sparkle', 'launcher_icon_image': ''}},
+        )
+        assert switched.status_code == 200
+        assert switched.json()['widget_config']['launcher_icon'] == 'sparkle'
+        assert switched.json()['widget_config']['launcher_icon_image'] == ''

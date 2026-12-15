@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { Activity, Bot, CheckCircle2, ChevronRight, CreditCard, KeyRound, MessageSquareText, RefreshCw, Shield, ShieldAlert, UserRound, X } from "lucide-react";
+import { Activity, Bot, CheckCircle2, ChevronRight, CreditCard, KeyRound, MessageSquareText, RefreshCw, Shield, ShieldAlert, SlidersHorizontal, UserRound, X } from "lucide-react";
 import { api } from "@/lib/api";
+import { INTEGRATION_OPTIONS, IntegrationLogo } from "@/components/IntegrationLogos";
 import "./user-detail.css";
 
 type UserTab = "details" | "agents" | "subscription" | "conversations" | "security" | "logs";
@@ -54,6 +55,18 @@ export default function UserDetailModal({
 
   const [profileForm, setProfileForm] = useState({ name: "", company: "", bio: "", avatar_url: "" });
   const [billingForm, setBillingForm] = useState({ plan: "free", subscription_tokens: 0, topup_tokens: 0 });
+  const [customForm, setCustomForm] = useState({
+    name: "Custom Plan",
+    amount: 2499,
+    bots: 10,
+    documents: 100,
+    tokens: 5000000,
+    crawl_pages: 100,
+    catalog_products: 500,
+    integrations: ["telegram", "slack"] as string[],
+    features: ["workflows", "api_keys", "version_history", "analytics", "lead_inbox", "custom_branding"] as string[],
+    notes: "",
+  });
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
   const [agentForm, setAgentForm] = useState({ name: "", description: "", system_prompt: "", threshold: 0.22 });
 
@@ -74,6 +87,20 @@ export default function UserDetailModal({
         subscription_tokens: Number(result.user.subscription_tokens || 0),
         topup_tokens: Number(result.user.topup_tokens || 0),
       });
+      if (result.custom_plan) {
+        setCustomForm({
+          name: result.custom_plan.name || "Custom Plan",
+          amount: Number(result.custom_plan.amount || 2499),
+          bots: Number(result.custom_plan.bots ?? 10),
+          documents: Number(result.custom_plan.documents ?? 100),
+          tokens: Number(result.custom_plan.tokens ?? 5000000),
+          crawl_pages: Number(result.custom_plan.crawl_pages ?? 100),
+          catalog_products: Number(result.custom_plan.catalog_products ?? 500),
+          integrations: Array.isArray(result.custom_plan.integrations) ? result.custom_plan.integrations : [],
+          features: Array.isArray(result.custom_plan.features) ? result.custom_plan.features : [],
+          notes: result.custom_plan.notes || "",
+        });
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -211,6 +238,44 @@ export default function UserDetailModal({
           }),
         });
         setNotice("Subscription and token balances updated and logged.");
+      },
+    });
+  }
+
+  function requestCustomPlanSave(event: FormEvent) {
+    event.preventDefault();
+    if (!data) return;
+    const u = data.user;
+    setConfirmRequest({
+      title: `Save custom Razorpay plan for ${u.email}?`,
+      description: "Creates or updates the user's monthly Razorpay custom plan and customizes their limits, channels, and feature access.",
+      summary: [
+        `Plan: ${customForm.name} (INR ${Number(customForm.amount).toLocaleString()}/month)`,
+        `Limits: ${customForm.bots} agents · ${customForm.documents} docs · ${Number(customForm.tokens).toLocaleString()} tokens · ${customForm.crawl_pages} pages · ${customForm.catalog_products} products`,
+        `Apps: ${customForm.integrations.length ? customForm.integrations.join(", ") : "Web only"}`,
+        `Features: ${customForm.features.length} enabled`,
+      ],
+      confirmLabel: "Create / Update Razorpay Custom Plan",
+      run: async () => {
+        await api(`/admin/users/${u.id}/custom-plan`, {
+          method: "PUT",
+          body: JSON.stringify({
+            name: customForm.name.trim(),
+            amount: Number(customForm.amount),
+            currency: "INR",
+            interval: "month",
+            interval_count: 1,
+            bots: Number(customForm.bots),
+            documents: Number(customForm.documents),
+            tokens: Number(customForm.tokens),
+            crawl_pages: Number(customForm.crawl_pages),
+            catalog_products: Number(customForm.catalog_products),
+            integrations: customForm.integrations,
+            features: customForm.features,
+            notes: customForm.notes.trim(),
+          }),
+        });
+        setNotice("Custom Razorpay subscription configured and logged.");
       },
     });
   }
@@ -511,6 +576,84 @@ export default function UserDetailModal({
                   </div>
                 </div>
               </div>
+
+              <form className="user-detail-card" onSubmit={requestCustomPlanSave}>
+                <div className="user-detail-card-head">
+                  <div>
+                    <h3>Custom Razorpay subscription</h3>
+                    <p>
+                      {data.custom_plan
+                        ? `Razorpay Plan ID: ${data.custom_plan.razorpay_plan_id || "—"} · Status: ${data.custom_plan.status}`
+                        : "Set a monthly INR price and customize limits, channels, and feature access for this user."}
+                    </p>
+                  </div>
+                  <SlidersHorizontal size={17} />
+                </div>
+                <div className="user-detail-form-grid">
+                  <label>Custom plan name<input required maxLength={80} value={customForm.name} onChange={(e) => setCustomForm({ ...customForm, name: e.target.value })} /></label>
+                  <label>Monthly amount (INR)<input type="number" required min={1} step="0.01" value={customForm.amount} onChange={(e) => setCustomForm({ ...customForm, amount: Number(e.target.value) })} /></label>
+                  <label>AI agents limit<input type="number" required min={0} value={customForm.bots} onChange={(e) => setCustomForm({ ...customForm, bots: Number(e.target.value) })} /></label>
+                  <label>Knowledge sources limit<input type="number" required min={0} value={customForm.documents} onChange={(e) => setCustomForm({ ...customForm, documents: Number(e.target.value) })} /></label>
+                  <label>Tokens per billing period<input type="number" required min={1} value={customForm.tokens} onChange={(e) => setCustomForm({ ...customForm, tokens: Number(e.target.value) })} /></label>
+                  <label>Pages crawled / site<input type="number" required min={1} value={customForm.crawl_pages} onChange={(e) => setCustomForm({ ...customForm, crawl_pages: Number(e.target.value) })} /></label>
+                  <label>Mapped store products<input type="number" required min={0} value={customForm.catalog_products} onChange={(e) => setCustomForm({ ...customForm, catalog_products: Number(e.target.value) })} /></label>
+                  <label>Offer notes<input maxLength={2000} value={customForm.notes} onChange={(e) => setCustomForm({ ...customForm, notes: e.target.value })} placeholder="Optional notes for user" /></label>
+                </div>
+                <div className="user-detail-field">
+                  <span>Allowed channels</span>
+                  <div className="plan-integrations-grid">
+                    {INTEGRATION_OPTIONS.map((item) => {
+                      const active = customForm.integrations.includes(item.id);
+                      return (
+                        <label key={item.id} className={`plan-integration-chip${active ? " active" : ""}`}>
+                          <input
+                            type="checkbox"
+                            checked={active}
+                            onChange={() =>
+                              setCustomForm((cur) => ({
+                                ...cur,
+                                integrations: cur.integrations.includes(item.id)
+                                  ? cur.integrations.filter((x) => x !== item.id)
+                                  : [...cur.integrations, item.id],
+                              }))
+                            }
+                          />
+                          <IntegrationLogo id={item.id} size={16} />
+                          <span>{item.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="user-detail-field">
+                  <span>Allowed platform access</span>
+                  <div className="plan-integrations-grid">
+                    {(data.feature_catalog || []).map((feat: any) => {
+                      const active = customForm.features.includes(feat.id);
+                      return (
+                        <label key={feat.id} className={`plan-integration-chip${active ? " active" : ""}`}>
+                          <input
+                            type="checkbox"
+                            checked={active}
+                            onChange={() =>
+                              setCustomForm((cur) => ({
+                                ...cur,
+                                features: cur.features.includes(feat.id)
+                                  ? cur.features.filter((x) => x !== feat.id)
+                                  : [...cur.features, feat.id],
+                              }))
+                            }
+                          />
+                          <span>{feat.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="user-detail-actions">
+                  <button type="submit" className="primary" disabled={saving}>Save custom Razorpay plan</button>
+                </div>
+              </form>
 
               <section className="panel table-panel">
                 <div className="panel-heading" style={{ padding: "16px 18px 0" }}><div><h2>Payments</h2><p>Subscription and top-up payment records.</p></div></div>

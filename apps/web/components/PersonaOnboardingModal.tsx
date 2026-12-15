@@ -6,8 +6,12 @@ import {
   ArrowRight,
   Building2,
   Check,
+  Globe,
   GraduationCap,
   Layers,
+  Loader2,
+  Package,
+  Search,
   ShoppingBag,
   Sparkles,
   Store,
@@ -16,6 +20,20 @@ import {
 } from "lucide-react";
 import { api, Bot } from "@/lib/api";
 import "@/components/persona-features.css";
+
+type CrawlPreview = {
+  final_url: string;
+  title?: string;
+  platform: string;
+  discovered_pages_count: number;
+  will_crawl_pages: number;
+  estimated_products_count: number;
+  will_map_products: number;
+  plan?: string;
+  plan_limits: { crawl_pages: number; catalog_products: number };
+  sample_pages: string[];
+  sample_products: { title: string; price?: string; currency?: string; url?: string; product_url?: string }[];
+};
 
 export type PersonaId = "shop" | "ecommerce" | "product" | "company" | "individual" | "educator";
 
@@ -138,7 +156,41 @@ export function PersonaOnboardingPanel({
   const [selected, setSelected] = useState<PersonaId>("shop");
   const [name, setName] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
+  const [crawlSite, setCrawlSite] = useState(true);
+  const [mapProducts, setMapProducts] = useState(false);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanPreview, setScanPreview] = useState<CrawlPreview | null>(null);
+  const [scanError, setScanError] = useState("");
   const active = PERSONA_OPTIONS.find((p) => p.id === selected) || PERSONA_OPTIONS[0];
+  const isProductPersona = selected === "ecommerce" || selected === "product";
+
+  function handleSelectPersona(id: PersonaId) {
+    setSelected(id);
+    setMapProducts(id === "ecommerce" || id === "product");
+    setScanPreview(null);
+    setScanError("");
+  }
+
+  async function scanSite() {
+    if (!sourceUrl.trim()) return;
+    setScanBusy(true);
+    setScanError("");
+    try {
+      const res = await api<CrawlPreview>("/crawl/preview", {
+        method: "POST",
+        body: JSON.stringify({ url: sourceUrl.trim(), map_products: mapProducts }),
+      });
+      setScanPreview(res);
+      if (res.platform !== "website" && !isProductPersona) {
+        setMapProducts(true);
+      }
+    } catch (err) {
+      setScanError((err as Error).message);
+      setScanPreview(null);
+    } finally {
+      setScanBusy(false);
+    }
+  }
 
   async function launchPersona(e: React.FormEvent) {
     e.preventDefault();
@@ -151,6 +203,8 @@ export function PersonaOnboardingPanel({
           persona_id: selected,
           name: name.trim() || undefined,
           source_url: sourceUrl.trim() || undefined,
+          crawl_site: crawlSite,
+          map_products: mapProducts,
         }),
       });
       await onCreated(bot);
@@ -179,30 +233,76 @@ export function PersonaOnboardingPanel({
         )}
       </div>
 
-      <PersonaCardsGrid selected={selected} onSelect={setSelected} />
+      <PersonaCardsGrid selected={selected} onSelect={handleSelectPersona} />
 
-      <form className="persona-provision-bar" onSubmit={launchPersona}>
-        <label>
-          Agent name (optional)
-          <input
-            value={name}
-            maxLength={80}
-            placeholder={active.defaultName}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-        <label>
-          Website URL to import (optional)
-          <input
-            type="url"
-            value={sourceUrl}
-            placeholder={active.urlPlaceholder}
-            onChange={(e) => setSourceUrl(e.target.value)}
-          />
-        </label>
-        <button className="primary" type="submit" disabled={busy}>
-          <Sparkles size={15} /> {busy ? "Preparing workspace…" : `Launch ${active.title} Agent`} <ArrowRight size={15} />
-        </button>
+      <form className="persona-provision-stack" onSubmit={launchPersona}>
+        <div className="persona-provision-bar">
+          <label>
+            Agent name (optional)
+            <input
+              value={name}
+              maxLength={80}
+              placeholder={active.defaultName}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <label>
+            Website URL to crawl &amp; import (optional)
+            <div className="crawl-url-input-row">
+              <input
+                type="url"
+                value={sourceUrl}
+                placeholder={active.urlPlaceholder}
+                onChange={(e) => {
+                  setSourceUrl(e.target.value);
+                  setScanPreview(null);
+                  setScanError("");
+                }}
+              />
+              {sourceUrl.trim() && (
+                <button type="button" className="secondary crawl-scan-btn" onClick={() => void scanSite()} disabled={scanBusy}>
+                  {scanBusy ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
+                  {scanBusy ? "Scanning…" : "Scan site"}
+                </button>
+              )}
+            </div>
+          </label>
+          <button className="primary" type="submit" disabled={busy}>
+            <Sparkles size={15} /> {busy ? "Preparing workspace…" : `Launch ${active.title} Agent`} <ArrowRight size={15} />
+          </button>
+        </div>
+        {sourceUrl.trim() && (
+          <div className="crawl-options-row">
+            <label className="crawl-check">
+              <input type="checkbox" checked={crawlSite} onChange={(e) => setCrawlSite(e.target.checked)} />
+              <span><Globe size={13} /> Full site crawl (sitemaps + internal links, within plan page limit)</span>
+            </label>
+            <label className="crawl-check">
+              <input type="checkbox" checked={mapProducts} onChange={(e) => setMapProducts(e.target.checked)} />
+              <span><Package size={13} /> Map e-commerce / product catalog (Shopify, WooCommerce &amp; JSON-LD)</span>
+            </label>
+          </div>
+        )}
+        {scanError && <p className="crawl-scan-error">{scanError}</p>}
+        {scanPreview && (
+          <div className="crawl-preview-box">
+            <div className="crawl-preview-head">
+              <span>
+                <strong>{scanPreview.platform === "website" ? "Website" : scanPreview.platform.toUpperCase()}</strong> detected ·
+                will crawl up to <strong>{scanPreview.will_crawl_pages}</strong> of {scanPreview.discovered_pages_count} discovered pages
+                {mapProducts ? ` · up to ${scanPreview.will_map_products} mapped products` : ""}
+              </span>
+              <small>Plan limit ({scanPreview.plan || "current"}): {scanPreview.plan_limits.crawl_pages} pages / {scanPreview.plan_limits.catalog_products} products</small>
+            </div>
+            {scanPreview.sample_products.length > 0 && (
+              <div className="crawl-preview-pills">
+                {scanPreview.sample_products.slice(0, 4).map((p, i) => (
+                  <span key={i} className="crawl-pill">{p.title}{p.price ? ` · ${p.currency || ""} ${p.price}` : ""}</span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </form>
     </section>
   );
@@ -227,10 +327,44 @@ export function CreateAgentModal({
   const [selected, setSelected] = useState<PersonaId>("shop");
   const [name, setName] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
+  const [crawlSite, setCrawlSite] = useState(true);
+  const [mapProducts, setMapProducts] = useState(false);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanPreview, setScanPreview] = useState<CrawlPreview | null>(null);
+  const [scanError, setScanError] = useState("");
   const [blankName, setBlankName] = useState("");
   const [blankDescription, setBlankDescription] = useState("");
 
   const active = PERSONA_OPTIONS.find((p) => p.id === selected) || PERSONA_OPTIONS[0];
+  const isProductPersona = selected === "ecommerce" || selected === "product";
+
+  function handleSelectPersona(id: PersonaId) {
+    setSelected(id);
+    setMapProducts(id === "ecommerce" || id === "product");
+    setScanPreview(null);
+    setScanError("");
+  }
+
+  async function scanSite() {
+    if (!sourceUrl.trim()) return;
+    setScanBusy(true);
+    setScanError("");
+    try {
+      const res = await api<CrawlPreview>("/crawl/preview", {
+        method: "POST",
+        body: JSON.stringify({ url: sourceUrl.trim(), map_products: mapProducts }),
+      });
+      setScanPreview(res);
+      if (res.platform !== "website" && !isProductPersona) {
+        setMapProducts(true);
+      }
+    } catch (err) {
+      setScanError((err as Error).message);
+      setScanPreview(null);
+    } finally {
+      setScanBusy(false);
+    }
+  }
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -251,6 +385,8 @@ export function CreateAgentModal({
           persona_id: selected,
           name: name.trim() || undefined,
           source_url: sourceUrl.trim() || undefined,
+          crawl_site: crawlSite,
+          map_products: mapProducts,
         }),
       });
       await onCreated(bot);
@@ -318,31 +454,70 @@ export function CreateAgentModal({
         {mode === "persona" ? (
           <>
             <div className="persona-modal-body">
-              <PersonaCardsGrid selected={selected} onSelect={setSelected} />
+              <PersonaCardsGrid selected={selected} onSelect={handleSelectPersona} />
             </div>
             <footer className="persona-modal-footer">
-              <form className="persona-provision-bar" onSubmit={launchPersona}>
-                <label>
-                  Agent name (optional)
-                  <input
-                    value={name}
-                    maxLength={80}
-                    placeholder={active.defaultName}
-                    onChange={(e) => setName(e.target.value)}
-                  />
-                </label>
-                <label>
-                  Website URL to import (optional)
-                  <input
-                    type="url"
-                    value={sourceUrl}
-                    placeholder={active.urlPlaceholder}
-                    onChange={(e) => setSourceUrl(e.target.value)}
-                  />
-                </label>
-                <button className="primary" type="submit" disabled={busy}>
-                  <Sparkles size={15} /> {busy ? "Preparing…" : `Launch ${active.title} Agent`} <ArrowRight size={15} />
-                </button>
+              <form className="persona-provision-stack" onSubmit={launchPersona}>
+                <div className="persona-provision-bar">
+                  <label>
+                    Agent name (optional)
+                    <input
+                      value={name}
+                      maxLength={80}
+                      placeholder={active.defaultName}
+                      onChange={(e) => setName(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Website URL to crawl &amp; import (optional)
+                    <div className="crawl-url-input-row">
+                      <input
+                        type="url"
+                        value={sourceUrl}
+                        placeholder={active.urlPlaceholder}
+                        onChange={(e) => {
+                          setSourceUrl(e.target.value);
+                          setScanPreview(null);
+                          setScanError("");
+                        }}
+                      />
+                      {sourceUrl.trim() && (
+                        <button type="button" className="secondary crawl-scan-btn" onClick={() => void scanSite()} disabled={scanBusy}>
+                          {scanBusy ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
+                          {scanBusy ? "Scanning…" : "Scan site"}
+                        </button>
+                      )}
+                    </div>
+                  </label>
+                  <button className="primary" type="submit" disabled={busy}>
+                    <Sparkles size={15} /> {busy ? "Preparing…" : `Launch ${active.title} Agent`} <ArrowRight size={15} />
+                  </button>
+                </div>
+                {sourceUrl.trim() && (
+                  <div className="crawl-options-row">
+                    <label className="crawl-check">
+                      <input type="checkbox" checked={crawlSite} onChange={(e) => setCrawlSite(e.target.checked)} />
+                      <span><Globe size={13} /> Full site crawl (within plan page limit)</span>
+                    </label>
+                    <label className="crawl-check">
+                      <input type="checkbox" checked={mapProducts} onChange={(e) => setMapProducts(e.target.checked)} />
+                      <span><Package size={13} /> Map e-commerce / product catalog</span>
+                    </label>
+                  </div>
+                )}
+                {scanError && <p className="crawl-scan-error">{scanError}</p>}
+                {scanPreview && (
+                  <div className="crawl-preview-box">
+                    <div className="crawl-preview-head">
+                      <span>
+                        <strong>{scanPreview.platform === "website" ? "Website" : scanPreview.platform.toUpperCase()}</strong> detected ·
+                        will crawl up to <strong>{scanPreview.will_crawl_pages}</strong> pages
+                        {mapProducts ? ` · up to ${scanPreview.will_map_products} products` : ""}
+                      </span>
+                      <small>Plan limit ({scanPreview.plan || "current"}): {scanPreview.plan_limits.crawl_pages} pages / {scanPreview.plan_limits.catalog_products} products</small>
+                    </div>
+                  </div>
+                )}
               </form>
             </footer>
           </>

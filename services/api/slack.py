@@ -327,3 +327,30 @@ def notify_subscription_event(
         title_link=_admin_url(),
         fields=fields,
     )
+
+
+def notify_custom_plan_request(
+    *,
+    request_id: str,
+    name: str,
+    email: str,
+    phone: str,
+    company: str = "",
+    message: str = "",
+    source: str = "plans_page",
+) -> bool:
+    short_id = request_id[:8].upper()
+    return send_slack_message(
+        "support",
+        summary=f"Custom plan request #{short_id} from {_user_label(name, email)} ({phone})",
+        title=f"Custom Plan Request · #{short_id}",
+        color="#3a692c",
+        title_link=_admin_url(),
+        fields=[
+            ("Requester", _user_label(name, email), True),
+            ("Phone", phone, True),
+            ("Company", company or "—", True),
+            ("Source", source, True),
+        ],
+        body=message or "No extra notes provided.",
+    )

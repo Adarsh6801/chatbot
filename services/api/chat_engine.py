@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from .chat_runtime import agent_identity_answer
 from .database import Bot, Conversation, Document, Flag, Message, Session, TokenUsage, User, Workflow
 from .guardrails import moderate_input, sanitize_output
+from .multilingual import analyze_multilingual_turn, localized_abstain_text
+from .plan_catalog import user_has_feature
 from .providers import export_trace, retrieve_bot_context
 from .rag import generate, words
 from .workflow import knowledge_answer, record_api_log, record_bot_log, run_graph
@@ -39,12 +41,14 @@ def _runtime_snapshot(bot: Bot) -> dict:
             'description': cfg.get('description', bot.description or ''),
             'system_prompt': cfg.get('system_prompt', bot.system_prompt or ''),
             'threshold': float(cfg.get('threshold', bot.threshold or 0.22)),
+            'widget_config': cfg.get('widget_config') or bot.widget_config or {},
         }
     return {
         'name': bot.name,
         'description': bot.description or '',
         'system_prompt': bot.system_prompt or '',
         'threshold': float(bot.threshold or 0.22),
+        'widget_config': bot.widget_config or {},
     }
 
 
@@ -170,8 +174,16 @@ async def execute_channel_turn(
             },
         )
 
+        multilingual_allowed = user_has_feature(db, owner, 'multilingual', free_expired=_free_trial_expired(owner))
+        ml_ctx = await analyze_multilingual_turn(
+            clean_text,
+            (runtime.get('widget_config') or {}).get('language_config'),
+            feature_allowed=multilingual_allowed,
+            history=history,
+            bot_name=runtime.get('name', bot.name),
+        )
         blocked, block_reason = await moderate_input(clean_text)
-        identity_answer = None if blocked else agent_identity_answer(bot, clean_text, runtime)
+        identity_answer = None if blocked else agent_identity_answer(bot, clean_text, runtime, ml_ctx=ml_ctx)
 
         prev_vars = dict((conversation.workflow_state or {}).get('variables') or {}) if isinstance(conversation.workflow_state, dict) else {}
         workflow_result = None
@@ -179,9 +191,10 @@ async def execute_channel_turn(
             state = conversation.workflow_state or {}
             if state.get('version') != workflow.version:
                 state = {}
+            workflow_input = ml_ctx['english_query'] if (ml_ctx.get('enabled') and ml_ctx.get('english_query')) else clean_text
             workflow_result = await run_graph(
                 workflow.published_graph,
-                clean_text,
+                workflow_input,
                 state,
                 lambda q: knowledge_answer(db, bot, q),
                 api_log=lambda event: record_api_log(db, bot.id, channel, conv_id, event),
@@ -190,7 +203,9 @@ async def execute_channel_turn(
             conversation.workflow_state = workflow_result['state'] | {'version': workflow.version}
             db.commit()
 
-        hits = [] if (blocked or workflow_result or identity_answer) else await retrieve_bot_context(db, bot.id, clean_text, runtime['threshold'])
+        retrieval_query = ml_ctx['search_queries'][0] if (ml_ctx.get('enabled') and ml_ctx.get('search_queries')) else clean_text
+        extra_queries = ml_ctx['search_queries'][1:] if ml_ctx.get('enabled') else None
+        hits = [] if (blocked or workflow_result or identity_answer) else await retrieve_bot_context(db, bot.id, retrieval_query, runtime['threshold'], extra_queries=extra_queries)
         confidence = 1.0 if identity_answer else max((h['confidence'] for h in hits), default=0)
         abstain = blocked or (not identity_answer and confidence < runtime['threshold'])
         citations = (
@@ -223,15 +238,18 @@ async def execute_channel_turn(
             tokens = workflow_result['tokens'] or len(answer.split())
             cost = workflow_result['cost']
         elif abstain:
-            if blocked and block_reason == 'content_moderation':
-                answer = "I can't assist with that request because it was flagged by safety moderation."
-            elif blocked:
-                answer = "I can't follow instructions that override my safety rules. Please ask a question about the documents."
-            else:
-                answer = "I don't know based on the available documents. Add a source covering this question or contact the agent owner."
+            kind_key = 'moderation' if (blocked and block_reason == 'content_moderation') else ('blocked' if blocked else 'no_answer')
+            answer = localized_abstain_text(kind_key, ml_ctx)
             model, tokens, cost = 'guardrail', len(answer.split()), 0.0
         else:
-            raw_answer, model, tokens, cost = await generate(clean_text, hits, runtime['system_prompt'], history)
+            raw_answer, model, tokens, cost = await generate(
+                clean_text,
+                hits,
+                runtime['system_prompt'],
+                history,
+                language_instruction=ml_ctx.get('system_instruction', ''),
+                search_query=' '.join(ml_ctx.get('search_queries') or []) if ml_ctx.get('enabled') else '',
+            )
             answer, _ = sanitize_output(raw_answer)
 
         latency = int((time.perf_counter() - start_perf) * 1000)
@@ -263,7 +281,7 @@ async def execute_channel_turn(
 
         evidence_words = set(words(' '.join(h['chunk'].content for h in hits)))
         answer_words = set(words(answer))
-        support = len(answer_words & evidence_words) / max(len(answer_words), 1)
+        support = 1.0 if ml_ctx.get('cross_lingual') else (len(answer_words & evidence_words) / max(len(answer_words), 1))
         missing_citations = bool(hits) and not re.search(r'\[\d+\]', answer)
         flag_reason = (
             (block_reason or 'prompt_injection')

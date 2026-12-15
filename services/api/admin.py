@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 import httpx
 from datetime import datetime, timedelta, timezone
 
-from .database import AdminAudit, AgentVersion, ApiKey, AppSetting, BillingAttempt, Bot, BotActivityLog, Chunk, Conversation, Document, DocumentationCategory, DocumentationPage, FaqItem, Flag, LoginSession, Message, Payment, SandboxAgent, SiteBotChunk, SiteBotConfig, SiteBotConversation, SiteBotKnowledge, SiteBotMessage, SiteBotWalkthrough, SitePage, SupportTicket, SupportTicketMessage, TokenUsage, User, Workflow, get_db, now, uid
+from .database import AdminAudit, AgentVersion, ApiKey, AppSetting, BillingAttempt, Bot, BotActivityLog, Chunk, Conversation, CustomPlan, CustomPlanRequest, Document, DocumentationCategory, DocumentationPage, FaqItem, Flag, LoginSession, Message, Payment, SandboxAgent, SiteBotChunk, SiteBotConfig, SiteBotConversation, SiteBotKnowledge, SiteBotMessage, SiteBotWalkthrough, SitePage, SupportTicket, SupportTicketMessage, TokenUsage, User, Workflow, get_db, now, uid
 from .sandbox import ROLE_PRESETS, SANDBOX_MAX_MESSAGES, SANDBOX_OWNER_ID
 from .ingestion import MAX_BYTES, parse_file
 from .site_bot import (
@@ -28,7 +28,8 @@ from .site_pages import ensure_site_pages_seeded, serialize_faq, serialize_site_
 from .payment_settings import get_payment_provider, payment_provider_status
 from .security import current_user
 from .providers import store_site_logo, read_site_logo
-from .plan_catalog import INTEGRATION_CATALOG, get_plan_catalog, normalize_plan_integrations
+from .plan_catalog import FEATURE_CATALOG, INTEGRATION_CATALOG, default_plan_crawl_limits, get_custom_plan_for_user, get_plan_catalog, normalize_plan_features, normalize_plan_integrations, serialize_custom_plan
+from .billing import serialize_custom_plan_request
 from .chat_templates import get_templates, write_templates, normalize_theme, template_data
 
 router = APIRouter(prefix="/api/v1/admin", tags=["platform administration"])
@@ -134,7 +135,10 @@ class PlanCatalogEntry(BaseModel):
     bots: int = Field(ge=0, le=100000)
     documents: int = Field(ge=0, le=1000000)
     tokens: int = Field(ge=0, le=100000000000)
+    crawl_pages: int | None = Field(default=None, ge=1, le=5000)
+    catalog_products: int | None = Field(default=None, ge=0, le=50000)
     integrations: list[str] | None = None
+    features: list[str] | None = None
     stripe_price_id: str = Field(default='', max_length=200)
     stripe_product_id: str = Field(default='', max_length=200)
     stripe_interval: Literal['month','year'] = 'month'
@@ -156,10 +160,16 @@ class FreePlanUpdate(BaseModel):
     bots: int = Field(ge=0, le=100000)
     documents: int = Field(ge=0, le=1000000)
     tokens: int = Field(ge=0, le=100000000000)
+    crawl_pages: int | None = Field(default=None, ge=1, le=5000)
+    catalog_products: int | None = Field(default=None, ge=0, le=50000)
     integrations: list[str] | None = None
+    features: list[str] | None = None
 
 class PlanIntegrationsUpdate(BaseModel):
     integrations: list[str]
+
+class PlanFeaturesUpdate(BaseModel):
+    features: list[str]
 
 class ProviderPlanCreate(BaseModel):
     slug: str = Field(pattern=r'^[a-z][a-z0-9_-]{1,39}$')
@@ -171,7 +181,10 @@ class ProviderPlanCreate(BaseModel):
     bots: int = Field(ge=0, le=100000)
     documents: int = Field(ge=0, le=1000000)
     tokens: int = Field(gt=0, le=100000000000)
+    crawl_pages: int | None = Field(default=None, ge=1, le=5000)
+    catalog_products: int | None = Field(default=None, ge=0, le=50000)
     integrations: list[str] | None = None
+    features: list[str] | None = None
 
 
 class SiteSettingsUpdate(BaseModel):
@@ -519,24 +532,26 @@ def delete_chat_template(template_id: str, db: Session = Depends(get_db), admin:
 def get_free_plan(db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     plan = next((item for item in get_plan_catalog(db) if item.get('slug') == 'free'), None)
     if not plan: raise HTTPException(404, 'Free plan configuration not found.')
-    return {'plan': plan, 'integration_catalog': INTEGRATION_CATALOG}
+    return {'plan': plan, 'integration_catalog': INTEGRATION_CATALOG, 'feature_catalog': FEATURE_CATALOG}
 
 @router.put('/plans/free')
 def update_free_plan(body: FreePlanUpdate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
     plans = get_plan_catalog(db)
     plan = next((item for item in plans if item.get('slug') == 'free'), None)
     if not plan: raise HTTPException(404, 'Free plan configuration not found.')
-    before = {key: plan.get(key) for key in ('name', 'active', 'bots', 'documents', 'tokens', 'integrations')}
+    before = {key: plan.get(key) for key in ('name', 'active', 'bots', 'documents', 'tokens', 'crawl_pages', 'catalog_products', 'integrations', 'features')}
     updates = body.model_dump()
-    if body.integrations is None:
-        updates['integrations'] = normalize_plan_integrations(plan.get('integrations'), 'free')
-    else:
-        updates['integrations'] = normalize_plan_integrations(body.integrations, 'free')
+    if updates.get('crawl_pages') is None:
+        updates['crawl_pages'] = int(plan.get('crawl_pages') or default_plan_crawl_limits('free')['crawl_pages'])
+    if updates.get('catalog_products') is None:
+        updates['catalog_products'] = int(plan.get('catalog_products') if plan.get('catalog_products') is not None else default_plan_crawl_limits('free')['catalog_products'])
+    updates['integrations'] = normalize_plan_integrations(body.integrations if body.integrations is not None else plan.get('integrations'), 'free')
+    updates['features'] = normalize_plan_features(body.features if body.features is not None else plan.get('features'), 'free')
     plan.update(updates)
     _write_plan_catalog(db, plans)
     write_audit(db, admin, 'plan.free_updated', 'plan', 'free', {'before': before, 'after': updates})
     db.commit()
-    return {'plan': plan, 'integration_catalog': INTEGRATION_CATALOG}
+    return {'plan': plan, 'integration_catalog': INTEGRATION_CATALOG, 'feature_catalog': FEATURE_CATALOG}
 
 def _write_plan_catalog(db, plans):
     setting = db.get(AppSetting, 'plan_catalog')
@@ -548,7 +563,7 @@ def _write_plan_catalog(db, plans):
 def list_provider_plans(provider: str, db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
     if provider not in ('stripe','razorpay'): raise HTTPException(404, 'Payment provider not found.')
     id_key='stripe_price_id' if provider=='stripe' else 'razorpay_plan_id'
-    return {'provider':provider,'plans':[p for p in get_plan_catalog(db) if p.get(id_key)],'integration_catalog':INTEGRATION_CATALOG}
+    return {'provider':provider,'plans':[p for p in get_plan_catalog(db) if p.get(id_key)],'integration_catalog':INTEGRATION_CATALOG,'feature_catalog':FEATURE_CATALOG}
 
 @router.patch('/plans/{slug}/integrations')
 def update_plan_integrations(slug: str, body: PlanIntegrationsUpdate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
@@ -562,7 +577,21 @@ def update_plan_integrations(slug: str, body: PlanIntegrationsUpdate, db: Sessio
     _write_plan_catalog(db, plans)
     write_audit(db, admin, 'plan.integrations_updated', 'plan', slug, {'before': before, 'after': after})
     db.commit()
-    return {'plan': plan, 'integration_catalog': INTEGRATION_CATALOG}
+    return {'plan': plan, 'integration_catalog': INTEGRATION_CATALOG, 'feature_catalog': FEATURE_CATALOG}
+
+@router.patch('/plans/{slug}/features')
+def update_plan_features(slug: str, body: PlanFeaturesUpdate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    plans = get_plan_catalog(db)
+    plan = next((p for p in plans if p.get('slug') == slug), None)
+    if not plan:
+        raise HTTPException(404, 'Plan not found.')
+    before = normalize_plan_features(plan.get('features'), slug)
+    after = normalize_plan_features(body.features, slug)
+    plan['features'] = after
+    _write_plan_catalog(db, plans)
+    write_audit(db, admin, 'plan.features_updated', 'plan', slug, {'before': before, 'after': after})
+    db.commit()
+    return {'plan': plan, 'integration_catalog': INTEGRATION_CATALOG, 'feature_catalog': FEATURE_CATALOG}
 
 @router.post('/plans/provider/{provider}', status_code=201)
 def create_provider_plan(provider: str, body: ProviderPlanCreate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
@@ -571,13 +600,17 @@ def create_provider_plan(provider: str, body: ProviderPlanCreate, db: Session = 
     plans=get_plan_catalog(db)
     plan=next((p for p in plans if p['slug']==body.slug),None)
     integrations = normalize_plan_integrations(body.integrations if body.integrations is not None else (plan.get('integrations') if plan else None), body.slug)
+    features = normalize_plan_features(body.features if body.features is not None else (plan.get('features') if plan else None), body.slug)
+    crawl_defaults = default_plan_crawl_limits(body.slug)
+    crawl_pages = int(body.crawl_pages if body.crawl_pages is not None else (plan.get('crawl_pages') if plan and plan.get('crawl_pages') is not None else crawl_defaults['crawl_pages']))
+    catalog_products = int(body.catalog_products if body.catalog_products is not None else (plan.get('catalog_products') if plan and plan.get('catalog_products') is not None else crawl_defaults['catalog_products']))
     if plan is None:
-        plan={'slug':body.slug,'name':body.name,'active':True,'bots':body.bots,'documents':body.documents,'tokens':body.tokens,'integrations':integrations,
+        plan={'slug':body.slug,'name':body.name,'active':True,'bots':body.bots,'documents':body.documents,'tokens':body.tokens,'crawl_pages':crawl_pages,'catalog_products':catalog_products,'integrations':integrations,'features':features,
               'stripe_price_id':'','stripe_product_id':'','stripe_interval':'month','stripe_interval_count':1,'stripe_amount':None,'stripe_currency':'USD',
               'razorpay_plan_id':'','razorpay_interval':'month','razorpay_interval_count':1,'razorpay_amount':None,'razorpay_currency':'INR'}
         plans.append(plan)
     else:
-        plan.update({'name':body.name,'active':True,'bots':body.bots,'documents':body.documents,'tokens':body.tokens,'integrations':integrations})
+        plan.update({'name':body.name,'active':True,'bots':body.bots,'documents':body.documents,'tokens':body.tokens,'crawl_pages':crawl_pages,'catalog_products':catalog_products,'integrations':integrations,'features':features})
     currency=body.currency.upper()
     previous_provider_id=plan.get('stripe_price_id' if provider=='stripe' else 'razorpay_plan_id')
     try:
@@ -644,7 +677,13 @@ def save_plans(body: PlanCatalogUpdate, db: Session = Depends(get_db), admin: Us
     for item in body.plans:
         entry = item.model_dump()
         prev = existing_rows.get(entry['slug'], {})
+        crawl_defaults = default_plan_crawl_limits(entry['slug'])
+        if entry.get('crawl_pages') is None:
+            entry['crawl_pages'] = int(prev.get('crawl_pages') if prev.get('crawl_pages') is not None else crawl_defaults['crawl_pages'])
+        if entry.get('catalog_products') is None:
+            entry['catalog_products'] = int(prev.get('catalog_products') if prev.get('catalog_products') is not None else crawl_defaults['catalog_products'])
         entry['integrations'] = normalize_plan_integrations(entry.get('integrations') if entry.get('integrations') is not None else prev.get('integrations'), entry['slug'])
+        entry['features'] = normalize_plan_features(entry.get('features') if entry.get('features') is not None else prev.get('features'), entry['slug'])
         plans.append(entry)
     slugs = [item['slug'] for item in plans]
     if len(slugs) != len(set(slugs)): raise HTTPException(422, 'Plan identifiers must be unique.')
@@ -874,6 +913,17 @@ def user_detail(user_id: str, db: Session = Depends(get_db), _admin: User = Depe
         .limit(100)
         .all()
     ) if bot_ids else []
+    cp = get_custom_plan_for_user(db, target.id)
+    custom_reqs = (
+        db.query(CustomPlanRequest)
+        .filter((CustomPlanRequest.user_id == target.id) | (func.lower(CustomPlanRequest.email) == target.email.lower()))
+        .order_by(CustomPlanRequest.created_at.desc())
+        .limit(20)
+        .all()
+    )
+    plan_options = [{"slug": p["slug"], "name": p["name"], "tokens": p.get("tokens", 0)} for p in get_plan_catalog(db)]
+    if cp:
+        plan_options.append({"slug": "custom", "name": f"{cp.name} (Custom)", "tokens": cp.tokens})
 
     return {
         "user": {
@@ -898,7 +948,11 @@ def user_detail(user_id: str, db: Session = Depends(get_db), _admin: User = Depe
             "conversation_count": sum(a["conversations"] for a in agent_items),
             "message_count": sum(a["messages"] for a in agent_items),
         },
-        "plan_options": [{"slug": p["slug"], "name": p["name"], "tokens": p.get("tokens", 0)} for p in get_plan_catalog(db)],
+        "plan_options": plan_options,
+        "custom_plan": serialize_custom_plan(cp),
+        "custom_requests": [serialize_custom_plan_request(r, user=target, custom_plan=cp if r.custom_plan_id == cp.id else None) for r in custom_reqs],
+        "integration_catalog": INTEGRATION_CATALOG,
+        "feature_catalog": FEATURE_CATALOG,
         "agents": agent_items,
         "subscription": {
             "plan": target.plan, "billing_provider": target.billing_provider,
@@ -929,7 +983,11 @@ def update_user(user_id: str, body: UserUpdate, db: Session = Depends(get_db), a
     changes = {}
     catalog = get_plan_catalog(db)
     if body.plan is not None:
-        if body.plan not in {p['slug'] for p in catalog}:
+        cp = get_custom_plan_for_user(db, target.id)
+        valid_plans = {p['slug'] for p in catalog}
+        if cp:
+            valid_plans.add('custom')
+        if body.plan not in valid_plans:
             raise HTTPException(422, "Choose a valid plan.")
         if target.plan != body.plan:
             changes["plan"] = {"from": target.plan, "to": body.plan}
@@ -938,6 +996,8 @@ def update_user(user_id: str, body: UserUpdate, db: Session = Depends(get_db), a
                 target.free_started_at = None
                 target.free_trial_used = 1
                 target.subscription_tokens = next(p['tokens'] for p in catalog if p['slug'] == 'free')
+            elif body.plan == 'custom' and cp:
+                target.subscription_tokens = int(cp.tokens or 0)
             else:
                 target.subscription_tokens = next(p['tokens'] for p in catalog if p['slug'] == body.plan)
     if body.subscription_tokens is not None and target.subscription_tokens != body.subscription_tokens:
@@ -1778,5 +1838,299 @@ def delete_admin_faq(faq_id: str, db: Session = Depends(get_db), admin: User = D
     page = db.get(SitePage, "faqs")
     if page:
         page.updated_at = now()
+    db.commit()
+    return {"ok": True}
+
+
+class CustomPlanUpsert(BaseModel):
+    name: str = Field(default='Custom Plan', min_length=1, max_length=80)
+    amount: float = Field(gt=0, le=100000000)
+    currency: str = Field(default='INR', min_length=3, max_length=3)
+    interval: Literal['month', 'year'] = 'month'
+    interval_count: int = Field(default=1, ge=1, le=12)
+    bots: int = Field(ge=0, le=100000)
+    documents: int = Field(ge=0, le=1000000)
+    tokens: int = Field(gt=0, le=100000000000)
+    crawl_pages: int = Field(default=100, ge=1, le=5000)
+    catalog_products: int = Field(default=500, ge=0, le=50000)
+    integrations: list[str] = Field(default_factory=list)
+    features: list[str] = Field(default_factory=list)
+    notes: str = Field(default='', max_length=2000)
+    request_id: str | None = None
+
+    @field_validator('name')
+    @classmethod
+    def clean_plan_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError('Plan name cannot be blank.')
+        return cleaned
+
+
+class CustomPlanRequestPatch(BaseModel):
+    status: Literal['pending', 'configured', 'active', 'archived'] | None = None
+    admin_notes: str | None = Field(default=None, max_length=2000)
+    mark_read: bool | None = None
+    user_id: str | None = None
+
+
+@router.get("/custom-plan-requests")
+def list_custom_plan_requests(
+    q: str = "",
+    status: str = "all",
+    page: int = 1,
+    limit: int = 25,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    page, limit = max(1, page), min(100, max(1, limit))
+    query = db.query(CustomPlanRequest)
+    if status and status != "all":
+        query = query.filter(CustomPlanRequest.status == status)
+    if q.strip():
+        needle = "%" + q.strip().replace("%", r"\%").replace("_", r"\_") + "%"
+        query = query.filter(
+            CustomPlanRequest.name.ilike(needle)
+            | CustomPlanRequest.email.ilike(needle)
+            | CustomPlanRequest.phone.ilike(needle)
+            | CustomPlanRequest.company.ilike(needle)
+        )
+    total = query.count()
+    unread = db.query(func.count(CustomPlanRequest.id)).filter(CustomPlanRequest.admin_unread == 1).scalar() or 0
+    rows = query.order_by(CustomPlanRequest.updated_at.desc(), CustomPlanRequest.created_at.desc()).offset((page - 1) * limit).limit(limit).all()
+    items = []
+    for req in rows:
+        linked_user = db.get(User, req.user_id) if req.user_id else db.query(User).filter(func.lower(User.email) == req.email.lower()).first()
+        if linked_user and not req.user_id:
+            req.user_id = linked_user.id
+        cp = get_custom_plan_for_user(db, linked_user.id) if linked_user else None
+        items.append(serialize_custom_plan_request(req, user=linked_user, custom_plan=cp))
+    db.commit()
+    return {
+        "items": items,
+        "total": total,
+        "unread": unread,
+        "page": page,
+        "limit": limit,
+        "integration_catalog": INTEGRATION_CATALOG,
+        "feature_catalog": FEATURE_CATALOG,
+        "razorpay_configured": payment_provider_status(db)["razorpay"]["configured"],
+    }
+
+
+@router.patch("/custom-plan-requests/{request_id}")
+def update_custom_plan_request(
+    request_id: str,
+    body: CustomPlanRequestPatch,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    req = db.get(CustomPlanRequest, request_id)
+    if not req:
+        raise HTTPException(404, "Custom plan request not found.")
+    changes = {}
+    if body.status is not None and req.status != body.status:
+        changes["status"] = {"from": req.status, "to": body.status}
+        req.status = body.status
+    if body.admin_notes is not None and (req.admin_notes or "") != body.admin_notes.strip():
+        changes["admin_notes"] = True
+        req.admin_notes = body.admin_notes.strip()
+    if body.mark_read:
+        req.admin_unread = 0
+    if body.user_id is not None:
+        linked = db.get(User, body.user_id)
+        if not linked or linked.id == SANDBOX_OWNER_ID:
+            raise HTTPException(404, "User account not found.")
+        req.user_id = linked.id
+        changes["user_id"] = linked.id
+    req.updated_at = now()
+    if changes:
+        write_audit(db, admin, "custom_plan_request.updated", "custom_plan_request", req.id, changes)
+    db.commit()
+    linked_user = db.get(User, req.user_id) if req.user_id else None
+    cp = get_custom_plan_for_user(db, linked_user.id) if linked_user else None
+    return {"request": serialize_custom_plan_request(req, user=linked_user, custom_plan=cp)}
+
+
+@router.get("/custom-plans")
+def list_custom_plans(db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
+    rows = db.query(CustomPlan, User).join(User, CustomPlan.user_id == User.id).order_by(CustomPlan.updated_at.desc()).all()
+    items = []
+    for cp, account in rows:
+        entry = serialize_custom_plan(cp) or {}
+        entry["user_name"] = account.name
+        entry["user_email"] = account.email
+        entry["user_plan"] = account.plan
+        entry["has_subscription"] = bool(account.subscription_id or account.razorpay_subscription_id)
+        items.append(entry)
+    return {
+        "items": items,
+        "integration_catalog": INTEGRATION_CATALOG,
+        "feature_catalog": FEATURE_CATALOG,
+        "razorpay_configured": payment_provider_status(db)["razorpay"]["configured"],
+    }
+
+
+@router.put("/users/{user_id}/custom-plan")
+def upsert_user_custom_plan(
+    user_id: str,
+    body: CustomPlanUpsert,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    if user_id == SANDBOX_OWNER_ID:
+        raise HTTPException(404, "Account not found.")
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(404, "Account not found.")
+    currency = body.currency.upper()
+    if currency != "INR":
+        raise HTTPException(422, "Razorpay custom plans currently support INR currency.")
+
+    existing = get_custom_plan_for_user(db, target.id)
+    price_changed = (
+        existing is None
+        or not existing.razorpay_plan_id
+        or abs(float(existing.amount) - float(body.amount)) > 1e-6
+        or existing.currency != currency
+        or existing.interval != body.interval
+        or int(existing.interval_count) != int(body.interval_count)
+        or existing.name != body.name
+    )
+
+    razorpay_plan_id = existing.razorpay_plan_id if (existing and not price_changed) else ""
+    if price_changed:
+        key_id, secret = os.getenv("RAZORPAY_KEY_ID"), os.getenv("RAZORPAY_KEY_SECRET")
+        if not (key_id and secret):
+            raise HTTPException(503, "Razorpay API credentials are not configured.")
+        try:
+            response = httpx.post(
+                "https://api.razorpay.com/v1/plans",
+                auth=(key_id, secret),
+                json={
+                    "period": "monthly" if body.interval == "month" else "yearly",
+                    "interval": body.interval_count,
+                    "item": {
+                        "name": f"{body.name} ({target.email})"[:120],
+                        "amount": round(body.amount * 100),
+                        "currency": currency,
+                        "description": f"Custom subscription for {target.email}"[:250],
+                    },
+                    "notes": {"plan_slug": "custom", "user_id": target.id},
+                },
+                timeout=20,
+            )
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, "Razorpay could not be reached. Please try again.") from exc
+        if response.status_code >= 400:
+            raise HTTPException(502, "Razorpay could not create the custom plan. Check the amount and Razorpay API credentials.")
+        result = response.json()
+        if not result.get("id"):
+            raise HTTPException(502, "Razorpay returned no plan ID.")
+        razorpay_plan_id = result["id"]
+
+    integrations = normalize_plan_integrations(body.integrations, "custom")
+    features = normalize_plan_features(body.features, "custom")
+    is_already_active_same_price = bool(target.plan == "custom" and not price_changed)
+    next_status = "active" if is_already_active_same_price else "ready"
+
+    if existing:
+        existing.name = body.name
+        existing.amount = float(body.amount)
+        existing.currency = currency
+        existing.interval = body.interval
+        existing.interval_count = body.interval_count
+        existing.bots = body.bots
+        existing.documents = body.documents
+        existing.tokens = body.tokens
+        existing.crawl_pages = body.crawl_pages
+        existing.catalog_products = body.catalog_products
+        existing.integrations = integrations
+        existing.features = features
+        existing.razorpay_plan_id = razorpay_plan_id
+        existing.status = next_status
+        existing.notes = body.notes.strip()
+        existing.updated_at = now()
+        cp = existing
+    else:
+        cp = CustomPlan(
+            user_id=target.id,
+            name=body.name,
+            amount=float(body.amount),
+            currency=currency,
+            interval=body.interval,
+            interval_count=body.interval_count,
+            bots=body.bots,
+            documents=body.documents,
+            tokens=body.tokens,
+            crawl_pages=body.crawl_pages,
+            catalog_products=body.catalog_products,
+            integrations=integrations,
+            features=features,
+            razorpay_plan_id=razorpay_plan_id,
+            status=next_status,
+            notes=body.notes.strip(),
+            created_by=admin.id,
+            created_at=now(),
+            updated_at=now(),
+        )
+        db.add(cp)
+        db.flush()
+
+    if body.request_id:
+        req = db.get(CustomPlanRequest, body.request_id)
+        if req:
+            req.user_id = target.id
+            req.custom_plan_id = cp.id
+            req.admin_unread = 0
+            if req.status != "active":
+                req.status = "active" if next_status == "active" else "configured"
+            req.updated_at = now()
+    else:
+        db.query(CustomPlanRequest).filter(
+            ((CustomPlanRequest.user_id == target.id) | (func.lower(CustomPlanRequest.email) == target.email.lower())),
+            CustomPlanRequest.status == "pending",
+        ).update(
+            {
+                CustomPlanRequest.user_id: target.id,
+                CustomPlanRequest.custom_plan_id: cp.id,
+                CustomPlanRequest.admin_unread: 0,
+                CustomPlanRequest.status: "active" if next_status == "active" else "configured",
+                CustomPlanRequest.updated_at: now(),
+            },
+            synchronize_session=False,
+        )
+
+    write_audit(
+        db,
+        admin,
+        "custom_plan.configured",
+        "custom_plan",
+        cp.id,
+        {
+            "user_id": target.id,
+            "email": target.email,
+            "amount": cp.amount,
+            "currency": cp.currency,
+            "razorpay_plan_id": cp.razorpay_plan_id,
+            "bots": cp.bots,
+            "documents": cp.documents,
+            "tokens": cp.tokens,
+            "integrations": integrations,
+            "features": features,
+        },
+    )
+    db.commit()
+    return {"custom_plan": serialize_custom_plan(cp)}
+
+
+@router.delete("/users/{user_id}/custom-plan")
+def disable_user_custom_plan(user_id: str, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    cp = get_custom_plan_for_user(db, user_id)
+    if not cp:
+        raise HTTPException(404, "Custom plan not found for this user.")
+    cp.status = "disabled"
+    cp.updated_at = now()
+    write_audit(db, admin, "custom_plan.disabled", "custom_plan", cp.id, {"user_id": user_id})
     db.commit()
     return {"ok": True}

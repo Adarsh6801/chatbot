@@ -46,6 +46,24 @@ def current_user(request: Request, db: Session = Depends(get_db)):
             if user and user.is_active: return user
     raise HTTPException(401, 'Sign in to continue.')
 
+
+def optional_current_user(request: Request, db: Session = Depends(get_db)) -> User | None:
+    token = request.cookies.get('agentforge_session')
+    bearer = request.headers.get('authorization', '')
+    if bearer.startswith('Bearer '):
+        key = db.query(ApiKey).filter_by(key_hash=digest(bearer[7:])).first()
+        if key:
+            user = db.get(User, key.user_id)
+            if user and user.is_active:
+                return user
+    if token:
+        session = db.get(LoginSession, digest(token))
+        if session and session.expires_at > time.time():
+            user = db.get(User, session.user_id)
+            if user and user.is_active:
+                return user
+    return None
+
 def owned_bot(db, bot_id, user):
     bot = db.query(Bot).filter_by(id=bot_id, user_id=user.id).first()
     if not bot: raise HTTPException(404, 'Agent not found.')

@@ -5,6 +5,8 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
+import re
 import httpx
 from sqlalchemy import and_, or_, text
 from .rag import embed
@@ -33,22 +35,38 @@ async def embeddings(texts, model=None):
             result.extend(vectors)
     return result
 
-async def hybrid_search(db, bot_id, query):
+async def hybrid_search(db, bot_id, query, extra_queries=None):
     from .database import Chunk, engine
-    from .rag import retrieve, rrf
+    from .rag import retrieve, words
     models = [row[0] for row in db.query(Chunk.embedding_model).filter_by(bot_id=bot_id).distinct().all()]
-    hits = []
+    queries = []
+    for cand in [query, *(extra_queries or [])]:
+        val = (cand or '').strip()
+        if val and val not in queries:
+            queries.append(val)
+    if not queries:
+        return []
+    best_by_id = {}
     for model in models:
-        query_vector = (await embeddings([query], model))[0]
-        if engine.dialect.name == 'postgresql':
-            # Indexed candidate retrieval, always scoped by bot and embedding version.
-            vector_ids = [r[0] for r in db.execute(text('SELECT id FROM chunks WHERE bot_id = :bot AND embedding_model = :model ORDER BY embedding <=> CAST(:vector AS vector) LIMIT 50'), {'bot':bot_id,'model':model,'vector':json.dumps(query_vector)})]
-            keyword_ids = [r[0] for r in db.execute(text("SELECT id FROM chunks WHERE bot_id = :bot AND embedding_model = :model AND to_tsvector('english', content) @@ plainto_tsquery('english', :query) ORDER BY ts_rank_cd(to_tsvector('english', content), plainto_tsquery('english', :query)) DESC LIMIT 50"), {'bot':bot_id,'model':model,'query':query})]
-            candidates = db.query(Chunk).filter(Chunk.bot_id == bot_id, Chunk.id.in_(set(vector_ids + keyword_ids))).all()
-        else:
-            candidates = db.query(Chunk).filter_by(bot_id=bot_id, embedding_model=model).all()
-        hits += retrieve(query, candidates, limit=50, query_vector=query_vector)
-    return sorted(hits, key=lambda h:h['confidence'], reverse=True)[:50]
+        vecs = await embeddings(queries, model)
+        for q_text, query_vector in zip(queries, vecs):
+            if engine.dialect.name == 'postgresql':
+                # Indexed candidate retrieval using vector cosine distance and OR-based FTS keywords so extra question words never block a match.
+                vector_ids = [r[0] for r in db.execute(text('SELECT id FROM chunks WHERE bot_id = :bot AND embedding_model = :model ORDER BY embedding <=> CAST(:vector AS vector) LIMIT 50'), {'bot':bot_id,'model':model,'vector':json.dumps(query_vector)})]
+                content_terms = [re.sub(r"[:&|!*()'\s]+", '', t) for t in words(q_text)]
+                content_terms = [t for t in content_terms if t][:8]
+                keyword_ids = []
+                if content_terms:
+                    or_tsquery = ' | '.join(content_terms)
+                    keyword_ids = [r[0] for r in db.execute(text("SELECT id FROM chunks WHERE bot_id = :bot AND embedding_model = :model AND (to_tsvector('simple', content) @@ to_tsquery('simple', :tsq) OR to_tsvector('english', content) @@ plainto_tsquery('english', :query)) LIMIT 50"), {'bot':bot_id,'model':model,'tsq':or_tsquery,'query':q_text})]
+                candidates = db.query(Chunk).filter(Chunk.bot_id == bot_id, Chunk.id.in_(set(vector_ids + keyword_ids))).all()
+            else:
+                candidates = db.query(Chunk).filter_by(bot_id=bot_id, embedding_model=model).all()
+            for hit in retrieve(q_text, candidates, limit=50, query_vector=query_vector):
+                cid = hit['chunk'].id
+                if cid not in best_by_id or hit['confidence'] > best_by_id[cid]['confidence']:
+                    best_by_id[cid] = hit
+    return sorted(best_by_id.values(), key=lambda h:h['confidence'], reverse=True)[:50]
 
 FULL_CONTEXT_CHUNK_LIMIT = max(1, int(os.getenv('FULL_CONTEXT_CHUNK_LIMIT', '8')))
 
@@ -117,7 +135,7 @@ def _expand_with_neighbors(db, bot_id, selected_hits, max_chunks=10):
     )
     return (summaries + contents)[:max_chunks]
 
-async def retrieve_bot_context(db, bot_id, query, threshold, limit=10):
+async def retrieve_bot_context(db, bot_id, query, threshold, limit=10, extra_queries=None):
     """Tiered retrieval: full ordered context for small agents, hybrid + summary + neighbors for large docs."""
     from .database import Chunk
     from .rag import WHOLE_DOC_QUERY, rerank, retrieve
@@ -126,7 +144,13 @@ async def retrieve_bot_context(db, bot_id, query, threshold, limit=10):
     if content_count == 0:
         return []
 
-    is_whole_doc = bool(WHOLE_DOC_QUERY.search(query))
+    queries = []
+    for cand in [query, *(extra_queries or [])]:
+        val = (cand or '').strip()
+        if val and val not in queries:
+            queries.append(val)
+    primary_query = queries[1] if len(queries) > 1 and not query.isascii() else (queries[1] if len(queries) > 1 else query)
+    is_whole_doc = any(WHOLE_DOC_QUERY.search(q) for q in queries)
 
     if content_count <= FULL_CONTEXT_CHUNK_LIMIT:
         all_chunks = (
@@ -135,13 +159,17 @@ async def retrieve_bot_context(db, bot_id, query, threshold, limit=10):
             .order_by(Chunk.document_id.asc(), Chunk.ordinal.asc())
             .all()
         )
-        scored = []
+        score_by_id = {}
         models = list(dict.fromkeys(c.embedding_model for c in all_chunks))
         for model in models:
             model_chunks = [c for c in all_chunks if c.embedding_model == model]
-            query_vector = (await embeddings([query], model))[0]
-            scored.extend(retrieve(query, model_chunks, limit=len(model_chunks), query_vector=query_vector))
-        score_by_id = {h['chunk'].id: h for h in scored}
+            vecs = await embeddings(queries, model)
+            for q_text, query_vector in zip(queries, vecs):
+                for hit in retrieve(q_text, model_chunks, limit=len(model_chunks), query_vector=query_vector):
+                    cid = hit['chunk'].id
+                    if cid not in score_by_id or hit['confidence'] > score_by_id[cid]['confidence']:
+                        score_by_id[cid] = hit
+        scored = sorted(score_by_id.values(), key=lambda h: h['confidence'], reverse=True)
         best_confidence = max((h['confidence'] for h in scored), default=0.0)
         if best_confidence < threshold and not is_whole_doc:
             return [h for h in scored if h['confidence'] >= min(0.12, threshold)]
@@ -153,10 +181,10 @@ async def retrieve_bot_context(db, bot_id, query, threshold, limit=10):
             ordered_hits.append(hit)
         return ordered_hits
 
-    hits = await hybrid_search(db, bot_id, query)
+    hits = await hybrid_search(db, bot_id, query, extra_queries=extra_queries)
     raw_by_id = {h['chunk'].id: h for h in hits}
     try:
-        reranked = await rerank(query, hits[:24])
+        reranked = await rerank(primary_query, hits[:24])
     except httpx.HTTPError:
         reranked = hits[:8]
     min_floor = min(0.12, threshold)
@@ -171,7 +199,7 @@ async def retrieve_bot_context(db, bot_id, query, threshold, limit=10):
             .all()
         )
         if summary_chunks:
-            scored_summaries = retrieve(query, summary_chunks, limit=len(summary_chunks))
+            scored_summaries = retrieve(primary_query, summary_chunks, limit=len(summary_chunks))
             existing_ids = {h['chunk'].id for h in filtered}
             max_conf = max((h['confidence'] for h in filtered), default=0.0)
             for s in scored_summaries:
@@ -253,25 +281,82 @@ def store_raw(document_id, name, raw):
     client.put_object(Bucket=bucket, Key=key, Body=raw, ContentType='application/octet-stream', **extra)
     return 's3://' + bucket + '/' + key
 
-def store_widget_logo(bot_id, extension, raw, content_type):
-    bucket = os.getenv('S3_BUCKET')
-    if not bucket: raise RuntimeError('S3_BUCKET is not configured')
-    import boto3, uuid
-    client = boto3.client('s3', endpoint_url=os.getenv('S3_ENDPOINT_URL') or None)
-    key = f'agent-assets/{bot_id}/logos/{uuid.uuid4().hex}.{extension}'
-    extra = {'ContentType': content_type, 'CacheControl': 'public, max-age=3600'}
-    if not os.getenv('S3_ENDPOINT_URL'): extra['ServerSideEncryption'] = 'AES256'
-    client.put_object(Bucket=bucket, Key=key, Body=raw, **extra)
-    return f's3://{bucket}/{key}'
+_LOCAL_MIME = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+}
 
-def read_widget_logo(uri):
+
+def _local_assets_root() -> Path:
+    root = Path(os.getenv('UPLOAD_DIR') or (Path(__file__).resolve().parents[2] / 'data' / 'uploads')).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _store_agent_asset(bot_id: str, folder: str, extension: str, raw: bytes, content_type: str) -> str:
+    clean_ext = (extension or 'png').lstrip('.').lower()
     bucket = os.getenv('S3_BUCKET')
-    if not bucket or not uri.startswith(f's3://{bucket}/agent-assets/'):
-        raise FileNotFoundError('Logo object not found')
-    import boto3
+    if bucket:
+        import boto3
+        client = boto3.client('s3', endpoint_url=os.getenv('S3_ENDPOINT_URL') or None)
+        key = f'agent-assets/{bot_id}/{folder}/{uuid.uuid4().hex}.{clean_ext}'
+        extra = {'ContentType': content_type, 'CacheControl': 'public, max-age=3600'}
+        if not os.getenv('S3_ENDPOINT_URL'):
+            extra['ServerSideEncryption'] = 'AES256'
+        client.put_object(Bucket=bucket, Key=key, Body=raw, **extra)
+        return f's3://{bucket}/{key}'
+
+    root = _local_assets_root()
+    target_dir = (root / 'agent-assets' / bot_id / folder).resolve()
+    target_dir.relative_to(root)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    filename = f'{uuid.uuid4().hex}.{clean_ext}'
+    (target_dir / filename).write_bytes(raw)
+    return f'local://agent-assets/{bot_id}/{folder}/{filename}'
+
+
+def _read_agent_asset(uri: str, folder: str | None = None) -> tuple[bytes, str]:
+    if uri.startswith('local://agent-assets/'):
+        rel = uri[len('local://'):]
+        if folder and f'/{folder}/' not in rel:
+            raise FileNotFoundError('Asset not found')
+        root = _local_assets_root()
+        target = (root / rel).resolve()
+        target.relative_to(root)
+        if not target.is_file():
+            raise FileNotFoundError('Asset file not found')
+        return target.read_bytes(), _LOCAL_MIME.get(target.suffix.lower(), 'application/octet-stream')
+
+    bucket = os.getenv('S3_BUCKET')
+    expected_prefix = f's3://{bucket}/agent-assets/'
+    if not bucket or not uri.startswith(expected_prefix):
+        raise FileNotFoundError('Asset object not found')
     _, _, object_path = uri.partition(f's3://{bucket}/')
+    if folder and f'/{folder}/' not in object_path:
+        raise FileNotFoundError('Asset object not found')
+    import boto3
     response = boto3.client('s3', endpoint_url=os.getenv('S3_ENDPOINT_URL') or None).get_object(Bucket=bucket, Key=object_path)
     return response['Body'].read(), response.get('ContentType', 'application/octet-stream')
+
+
+def store_widget_logo(bot_id, extension, raw, content_type):
+    return _store_agent_asset(bot_id, 'logos', extension, raw, content_type)
+
+
+def read_widget_logo(uri):
+    return _read_agent_asset(uri, 'logos')
+
+
+def store_widget_launcher_icon(bot_id, extension, raw, content_type):
+    return _store_agent_asset(bot_id, 'launchers', extension, raw, content_type)
+
+
+def read_widget_launcher_icon(uri):
+    return _read_agent_asset(uri, 'launchers')
+
 
 def store_site_logo(raw):
     bucket = os.getenv('S3_BUCKET')
@@ -294,6 +379,16 @@ def read_site_logo(uri):
     return response['Body'].read(),response.get('ContentType','application/octet-stream')
 
 def delete_widget_logo(uri):
+    if uri.startswith('local://agent-assets/'):
+        root = _local_assets_root()
+        target = (root / uri[len('local://'):]).resolve()
+        try:
+            target.relative_to(root)
+            if target.is_file():
+                target.unlink()
+        except Exception:
+            pass
+        return
     bucket = os.getenv('S3_BUCKET')
     if not bucket or not uri.startswith(f's3://{bucket}/agent-assets/'):
         return

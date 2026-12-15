@@ -17,14 +17,15 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DBSession
 from .config import WEB_ORIGIN, PUBLIC_WEB_URL, PRODUCTION
-from .database import Base, engine, Session, get_db, User, LoginSession, Bot, AgentVersion, Document, Chunk, Conversation, ChannelConnection, Message, Flag, EvalRun, ApiKey, Workflow, WorkflowApiLog, BotActivityLog, AppSetting, TokenUsage, SupportTicket, SupportTicketMessage, Payment, BillingAttempt, AdminAudit, SandboxAgent, now
+from .database import Base, engine, Session, get_db, User, LoginSession, Bot, AgentVersion, Document, Chunk, Conversation, ChannelConnection, Message, Flag, EvalRun, ApiKey, Workflow, WorkflowApiLog, BotActivityLog, AppSetting, TokenUsage, SupportTicket, SupportTicketMessage, Payment, BillingAttempt, AdminAudit, SandboxAgent, CustomPlan, CustomPlanRequest, CatalogProduct, now
 from .chat_templates import get_templates, resolve_agent_theme, normalize_customization
 from .chat_runtime import agent_identity_answer, create_chat_stream_response
+from .multilingual import SUPPORTED_LANGUAGES, analyze_multilingual_turn, normalize_language_config
 from .security import client_ip, current_user, owned_bot, password_hash, verify_password, digest, rate_limit
 from .ingestion import ingest, parse_file, eval_bot, MAX_BYTES
 from .rag import retrieve, rerank, generate, generate_stream
 from .guardrails import enforce_chat_abuse_limits, moderate_input, safe_stream_split, sanitize_output
-from .providers import hybrid_search, retrieve_bot_context, export_trace, store_raw, store_widget_logo, read_widget_logo, read_site_logo, delete_widget_logo
+from .providers import hybrid_search, retrieve_bot_context, export_trace, store_raw, store_widget_logo, read_widget_logo, store_widget_launcher_icon, read_widget_launcher_icon, read_site_logo, delete_widget_logo
 from .slack import notify_agent_created, notify_user_login, notify_user_registered
 from .workers import dispatch
 from sqlalchemy import text, update
@@ -71,7 +72,19 @@ app.include_router(personas_router)
 from .channels import router as channels_router
 app.include_router(channels_router)
 from .payment_settings import get_payment_provider, payment_provider_status
-from .plan_catalog import INTEGRATION_CATALOG, get_plan_limits, get_plan_catalog, get_plan, user_allowed_integrations
+from .plan_catalog import (
+    FEATURE_CATALOG,
+    INTEGRATION_CATALOG,
+    get_custom_plan_for_user,
+    get_plan,
+    get_plan_catalog,
+    get_plan_limits,
+    get_user_plan_limits,
+    serialize_custom_plan,
+    user_allowed_features,
+    user_allowed_integrations,
+    user_has_feature,
+)
 ADMIN_WEB_ORIGIN = os.getenv('ADMIN_WEB_ORIGIN', 'http://localhost:3001')
 TRUSTED_WEB_ORIGINS = [WEB_ORIGIN, ADMIN_WEB_ORIGIN]
 app.add_middleware(CORSMiddleware, allow_origins=TRUSTED_WEB_ORIGINS, allow_credentials=True, allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], allow_headers=['Content-Type', 'Authorization', 'X-AgentForge-Client', 'X-Sandbox-Token'])
@@ -128,6 +141,15 @@ class BotInput(BaseModel):
         if not value.strip(): raise ValueError('Name cannot be blank.')
         return value.strip()
 
+def _is_valid_asset_ref(ref: str, *, allow_empty: bool = True) -> bool:
+    if not ref:
+        return allow_empty
+    if ref.startswith(('https://', 'local://agent-assets/')):
+        return True
+    bucket = os.getenv('S3_BUCKET')
+    return bool(bucket and ref.startswith(f's3://{bucket}/agent-assets/'))
+
+
 class BotUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     description: str | None = Field(default=None, max_length=500)
@@ -149,19 +171,39 @@ class BotUpdate(BaseModel):
         if value.get('position', 'right') not in ('left', 'right'): raise ValueError('Position must be left or right.')
         greeting = str(value.get('greeting', 'Hi! How can I help?'))[:500]
         logo = str(value.get('logo', ''))[:2000]
-        bucket = os.getenv('S3_BUCKET')
-        if logo and not logo.startswith('https://') and not (bucket and logo.startswith(f's3://{bucket}/agent-assets/')): raise ValueError('Logo must use HTTPS or be uploaded to this workspace S3 bucket.')
+        if not _is_valid_asset_ref(logo):
+            raise ValueError('Logo must use HTTPS or be uploaded to this workspace.')
         launcher_icon = value.get('launcher_icon', 'sparkle')
-        if launcher_icon not in ('sparkle', 'message', 'chat', 'headset'): raise ValueError('Choose a supported chat launcher icon.')
+        if launcher_icon not in ('sparkle', 'message', 'chat', 'headset', 'custom'):
+            raise ValueError('Choose a supported chat launcher icon.')
+        launcher_icon_image = str(value.get('launcher_icon_image', ''))[:2000]
+        if not _is_valid_asset_ref(launcher_icon_image):
+            raise ValueError('Launcher icon image must use HTTPS or be uploaded to this workspace.')
+        if launcher_icon == 'custom' and not launcher_icon_image:
+            launcher_icon = 'sparkle'
         template_id = str(value.get('chat_template_id') or 'classic')[:80]
         customization = normalize_customization(value.get('chat_customization') or {})
         persona = normalize_persona_config(value.get('persona') or {})
-        return {'color': color, 'position': value.get('position', 'right'), 'greeting': greeting, 'logo': logo, 'launcher_icon': launcher_icon, 'chat_template_id':template_id, 'chat_customization':customization, 'persona':persona}
+        language_config = normalize_language_config(value.get('language_config'))
+        return {'color': color, 'position': value.get('position', 'right'), 'greeting': greeting, 'logo': logo, 'launcher_icon': launcher_icon, 'launcher_icon_image': launcher_icon_image, 'chat_template_id':template_id, 'chat_customization':customization, 'persona':persona, 'language_config':language_config}
 
 class SourceInput(BaseModel):
     name: str = Field(default='Knowledge note', min_length=1, max_length=200)
     content: str = Field(default='', max_length=2_000_000)
     url: str | None = Field(default=None, max_length=2000)
+    crawl_site: bool = True
+    map_products: bool | None = None
+
+
+class CrawlPreviewInput(BaseModel):
+    url: str = Field(min_length=4, max_length=2000)
+    map_products: bool = False
+
+
+class ProductImportInput(BaseModel):
+    name: str = Field(default='Imported Product Catalog', min_length=1, max_length=200)
+    format: str = Field(default='auto', max_length=16)
+    content: str = Field(min_length=2, max_length=4_000_000)
 
 class ChatInput(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
@@ -170,6 +212,7 @@ class ChatInput(BaseModel):
     user_name: str | None = Field(default=None, min_length=1, max_length=80)
     conversation_id: str | None = Field(default=None, max_length=50)
     page_context: dict | None = None
+    preferred_language: str | None = Field(default=None, max_length=16)
     @field_validator('message')
     @classmethod
     def clean_message(cls,value):
@@ -206,7 +249,8 @@ def has_active_subscription(user):
 
 def bot_snapshot(bot):
     widget = dict(bot.widget_config or {})
-    for key, value in {'color':'#d6ff63','position':'right','greeting':'Hi! What can I help you find?','logo':'','launcher_icon':'sparkle','chat_template_id':'classic','chat_customization':{},'persona':{}}.items(): widget.setdefault(key,value)
+    for key, value in {'color':'#d6ff63','position':'right','greeting':'Hi! What can I help you find?','logo':'','launcher_icon':'sparkle','launcher_icon_image':'','chat_template_id':'classic','chat_customization':{},'persona':{}}.items(): widget.setdefault(key,value)
+    widget['language_config'] = normalize_language_config(widget.get('language_config'))
     return {'name': bot.name, 'description': bot.description or '', 'system_prompt': bot.system_prompt or '', 'threshold': bot.threshold, 'widget_config': widget}
 
 def bot_data(bot, db):
@@ -217,10 +261,10 @@ def bot_data(bot, db):
     draft_needs_save = draft_changed and (not latest or latest.snapshot != snapshot)
     owner = db.get(User, bot.user_id)
     major = db.query(AgentVersion).filter_by(bot_id=bot.id,kind='major').order_by(AgentVersion.major.desc()).first()
-    return {key: getattr(bot, key) for key in ('id', 'name', 'description', 'slug', 'public_key', 'system_prompt', 'widget_config', 'threshold', 'created_at')} | {'published':bool(bot.published),'draft_changed':draft_changed,'draft_needs_save':draft_needs_save,'version_history_enabled':has_active_subscription(owner),'published_version':f'{major.major}.0' if major else None,'documents': db.query(Document).filter_by(bot_id=bot.id).count(), 'messages': db.query(Message).filter_by(bot_id=bot.id, role='assistant').count()}
+    return {key: getattr(bot, key) for key in ('id', 'name', 'description', 'slug', 'public_key', 'system_prompt', 'widget_config', 'threshold', 'created_at')} | {'published':bool(bot.published),'draft_changed':draft_changed,'draft_needs_save':draft_needs_save,'version_history_enabled':has_active_subscription(owner) and user_has_feature(db, owner, 'version_history'),'published_version':f'{major.major}.0' if major else None,'documents': db.query(Document).filter_by(bot_id=bot.id).count(), 'messages': db.query(Message).filter_by(bot_id=bot.id, role='assistant').count()}
 
 def doc_data(doc):
-    return {key: getattr(doc, key) for key in ('id', 'name', 'source_type', 'source_uri', 'status', 'error', 'chunk_count', 'created_at')}
+    return {key: getattr(doc, key) for key in ('id', 'name', 'source_type', 'source_uri', 'status', 'error', 'chunk_count', 'created_at')} | {'crawl_meta': doc.crawl_meta or {}}
 
 def set_session(response, db, user):
     token = secrets.token_urlsafe(48)
@@ -252,7 +296,7 @@ def check_document_quota(db, user, extra=1, bot_id=None):
             raise HTTPException(403, 'Top-up credits on an expired Free plan cover a single agent only. Upgrade to use additional agents.')
         doc_limit = max(1, get_plan_limits(db, 'free')['documents'])
     else:
-        doc_limit = get_plan_limits(db, user.plan)['documents']
+        doc_limit = get_user_plan_limits(db, user)['documents']
     total = db.query(Document).join(Bot, Document.bot_id == Bot.id).filter(Bot.user_id == user.id).count()
     if total + extra > doc_limit: raise HTTPException(403, 'Document limit reached. Upgrade your plan to add more sources.')
 
@@ -279,6 +323,11 @@ def register(body: AuthInput, request: Request, response: Response, db: DBSessio
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, 'An account already exists with this email.')
+    db.query(CustomPlanRequest).filter(
+        CustomPlanRequest.user_id.is_(None),
+        func.lower(CustomPlanRequest.email) == user.email.lower(),
+    ).update({CustomPlanRequest.user_id: user.id}, synchronize_session=False)
+    db.commit()
     set_session(response, db, user)
     notify_user_registered(user_id=user.id, name=user.name, email=user.email, method='Email', plan=user.plan)
     return user_data(user)
@@ -329,7 +378,7 @@ def _delete_bots_data(db: DBSession, bots: list[Bot], delete_token_usage: bool =
             db.query(TokenUsage).filter(TokenUsage.message_id.in_(msg_ids)).delete(synchronize_session=False)
         else:
             db.query(TokenUsage).filter(TokenUsage.message_id.in_(msg_ids)).update({TokenUsage.message_id: None}, synchronize_session=False)
-    for model in (ChannelConnection, SandboxAgent, Message, WorkflowApiLog, BotActivityLog, Flag, EvalRun, Chunk, Document, Conversation, AgentVersion, Workflow):
+    for model in (ChannelConnection, SandboxAgent, CatalogProduct, Message, WorkflowApiLog, BotActivityLog, Flag, EvalRun, Chunk, Document, Conversation, AgentVersion, Workflow):
         db.query(model).filter(model.bot_id.in_(bot_ids)).delete(synchronize_session=False)
     db.query(Bot).filter(Bot.id.in_(bot_ids)).delete(synchronize_session=False)
 
@@ -381,6 +430,8 @@ def delete_account(response: Response, db: DBSession = Depends(get_db), user=Dep
     db.query(SupportTicket).filter_by(user_id=user.id).delete(synchronize_session=False)
     db.query(Payment).filter_by(user_id=user.id).delete(synchronize_session=False)
     db.query(BillingAttempt).filter_by(user_id=user.id).delete(synchronize_session=False)
+    db.query(CustomPlanRequest).filter_by(user_id=user.id).delete(synchronize_session=False)
+    db.query(CustomPlan).filter_by(user_id=user.id).delete(synchronize_session=False)
     db.query(ApiKey).filter_by(user_id=user.id).delete(synchronize_session=False)
     db.query(LoginSession).filter_by(user_id=user.id).delete(synchronize_session=False)
     db.query(AdminAudit).filter_by(actor_id=user.id).delete(synchronize_session=False)
@@ -401,7 +452,7 @@ def create_bot(body: BotInput, db: DBSession = Depends(get_db), user=Depends(cur
             raise HTTPException(403, 'Your Free plan has ended. Add top-up tokens or choose a paid plan.')
         bot_limit = 1
     else:
-        bot_limit = get_plan_limits(db, user.plan)['bots']
+        bot_limit = get_user_plan_limits(db, user)['bots']
     if db.query(Bot).filter_by(user_id=user.id).count() >= bot_limit: raise HTTPException(403, 'Agent limit reached. Upgrade your plan to create more agents.')
     slug = (re.sub(r'[^a-z0-9]+', '-', body.name.lower()).strip('-') or 'agent') + '-' + secrets.token_hex(3)
     bot = Bot(user_id=user.id, name=body.name.strip(), description=body.description, slug=slug)
@@ -430,6 +481,10 @@ def update_bot(bot_id: str, body: BotUpdate, db: DBSession = Depends(get_db), us
     updates=body.model_dump(exclude_unset=True)
     publish_requested = updates.pop('published', None)
     requested_logo = (updates.get('widget_config') or {}).get('logo', '')
+    requested_launcher_img = (updates.get('widget_config') or {}).get('launcher_icon_image', '')
+    requested_lang_cfg = (updates.get('widget_config') or {}).get('language_config')
+    if requested_lang_cfg and requested_lang_cfg.get('enabled') and not user_has_feature(db, user, 'multilingual', free_expired=free_trial_expired(user)):
+        raise HTTPException(403, 'Multi-language AI support is not included on your current plan. Upgrade your plan or contact admin.')
     requested_template = (updates.get('widget_config') or {}).get('chat_template_id')
     if requested_template:
         template = next((row for row in get_templates(db) if row.get('id') == requested_template and row.get('active', True)), None)
@@ -438,10 +493,21 @@ def update_bot(bot_id: str, body: BotUpdate, db: DBSession = Depends(get_db), us
             raise HTTPException(422, 'Choose an available chat template.')
     if requested_logo.startswith('s3://') and not requested_logo.startswith(f"s3://{os.getenv('S3_BUCKET', '')}/agent-assets/{bot.id}/logos/"):
         raise HTTPException(422, 'Uploaded logo must belong to this agent.')
+    if requested_logo.startswith('local://') and not requested_logo.startswith(f"local://agent-assets/{bot.id}/logos/"):
+        raise HTTPException(422, 'Uploaded logo must belong to this agent.')
+    if requested_launcher_img.startswith('s3://') and not requested_launcher_img.startswith(f"s3://{os.getenv('S3_BUCKET', '')}/agent-assets/{bot.id}/launchers/"):
+        raise HTTPException(422, 'Uploaded launcher icon must belong to this agent.')
+    if requested_launcher_img.startswith('local://') and not requested_launcher_img.startswith(f"local://agent-assets/{bot.id}/launchers/"):
+        raise HTTPException(422, 'Uploaded launcher icon must belong to this agent.')
     for key, value in updates.items():
         if value is not None: setattr(bot, key, value)
     if 'widget_config' in updates and publish_requested is None:
-        sync_published_widget_logo(bot, requested_logo)
+        sync_published_widget_logo(
+            bot,
+            requested_logo,
+            launcher_icon=(updates.get('widget_config') or {}).get('launcher_icon'),
+            launcher_icon_image=requested_launcher_img,
+        )
     if publish_requested is True:
         publish_agent_snapshot(db, bot, user.id)
     elif publish_requested is False:
@@ -459,8 +525,8 @@ def publish_agent_snapshot(db, bot, user_id):
         bot.published_config = snapshot
     bot.published = 1
 
-def require_version_history(user):
-    if not has_active_subscription(user):
+def require_version_history(db, user):
+    if not has_active_subscription(user) or not user_has_feature(db, user, 'version_history'):
         raise HTTPException(403, 'Agent version history is available to subscribed users.')
 
 def agent_version_data(version):
@@ -469,7 +535,7 @@ def agent_version_data(version):
 @app.post('/api/v1/bots/{bot_id}/versions/draft')
 def save_agent_draft_version(bot_id: str, db: DBSession = Depends(get_db), user=Depends(current_user)):
     bot = owned_bot(db, bot_id, user)
-    require_version_history(user)
+    require_version_history(db, user)
     snapshot = bot_snapshot(bot)
     if snapshot == (bot.published_config or snapshot): return {'created':False,'reason':'no_changes'}
     latest = db.query(AgentVersion).filter_by(bot_id=bot.id).order_by(AgentVersion.major.desc(),AgentVersion.minor.desc(),AgentVersion.created_at.desc()).first()
@@ -484,14 +550,14 @@ def save_agent_draft_version(bot_id: str, db: DBSession = Depends(get_db), user=
 @app.get('/api/v1/bots/{bot_id}/versions')
 def list_agent_versions(bot_id: str, db: DBSession = Depends(get_db), user=Depends(current_user)):
     owned_bot(db, bot_id, user)
-    require_version_history(user)
+    require_version_history(db, user)
     versions = db.query(AgentVersion).filter_by(bot_id=bot_id).order_by(AgentVersion.major.desc(),AgentVersion.minor.desc(),AgentVersion.created_at.desc()).all()
     return {'items':[agent_version_data(version) for version in versions]}
 
 @app.post('/api/v1/bots/{bot_id}/versions/{version_id}/restore')
 def restore_agent_version(bot_id: str, version_id: str, db: DBSession = Depends(get_db), user=Depends(current_user)):
     bot = owned_bot(db, bot_id, user)
-    require_version_history(user)
+    require_version_history(db, user)
     version = db.query(AgentVersion).filter_by(id=version_id,bot_id=bot_id,kind='major').first()
     if not version: raise HTTPException(404,'Published version not found.')
     snapshot = version.snapshot
@@ -520,16 +586,204 @@ def documents(bot_id: str, db: DBSession = Depends(get_db), user=Depends(current
 
 @app.post('/api/v1/bots/{bot_id}/documents', status_code=202)
 def add_document(bot_id: str, body: SourceInput, tasks: BackgroundTasks, db: DBSession = Depends(get_db), user=Depends(current_user)):
-    owned_bot(db, bot_id, user)
+    bot = owned_bot(db, bot_id, user)
     rate_limit(db, f'docs:{user.id}', 30, 60)
     check_document_quota(db, user, bot_id=bot_id)
     if not body.url and not body.content.strip(): raise HTTPException(422, 'Add text or a website URL.')
-    doc = Document(bot_id=bot_id, name=body.name, content=body.content, source_type='url' if body.url else 'text', source_uri=body.url or '')
+    persona_id = ((bot.widget_config or {}).get('persona') or {}).get('persona_id', '')
+    default_map_products = persona_id in ('ecommerce', 'product')
+    crawl_meta = {'crawl_site': bool(body.crawl_site), 'map_products': bool(body.map_products if body.map_products is not None else default_map_products)} if body.url else {}
+    doc = Document(bot_id=bot_id, name=body.name, content=body.content, source_type='url' if body.url else 'text', source_uri=body.url or '', crawl_meta=crawl_meta)
     db.add(doc)
     db.commit()
     dispatch(tasks, doc.id)
     record_bot_log(db,bot_id,'dashboard',None,{'event_type':'knowledge_source','severity':'info','title':'Knowledge source added','details':{'document_id':doc.id,'name':doc.name,'source_type':doc.source_type}})
     return doc_data(doc)
+
+
+@app.post('/api/v1/crawl/preview')
+async def crawl_preview(body: CrawlPreviewInput, db: DBSession = Depends(get_db), user=Depends(current_user)):
+    rate_limit(db, f'crawl_preview:{user.id}', 20, 60)
+    limits = get_user_plan_limits(db, user)
+    max_pages = max(1, int(limits.get('crawl_pages') or 5))
+    max_products = max(0, int(limits.get('catalog_products') if limits.get('catalog_products') is not None else 10))
+    from .crawler import preview_website_crawl
+    try:
+        preview = await preview_website_crawl(
+            body.url,
+            max_pages=max_pages,
+            max_products=max_products,
+            map_products=bool(body.map_products),
+        )
+    except ValueError as err:
+        raise HTTPException(422, str(err)) from err
+    except Exception as exc:
+        raise HTTPException(502, 'Could not scan that website URL. Verify the site is reachable and public.') from exc
+    return {
+        **preview,
+        'plan': user.plan,
+        'plan_limits': {'crawl_pages': max_pages, 'catalog_products': max_products},
+    }
+
+
+@app.post('/api/v1/bots/{bot_id}/documents/{doc_id}/resync', status_code=202)
+def resync_document(bot_id: str, doc_id: str, tasks: BackgroundTasks, db: DBSession = Depends(get_db), user=Depends(current_user)):
+    owned_bot(db, bot_id, user)
+    rate_limit(db, f'docs:{user.id}', 20, 60)
+    doc = db.query(Document).filter_by(id=doc_id, bot_id=bot_id).first()
+    if not doc:
+        raise HTTPException(404, 'Document not found.')
+    if doc.source_type != 'url' or not doc.source_uri:
+        raise HTTPException(422, 'Only website URL sources can be re-crawled.')
+    doc.status = 'PENDING'
+    doc.error = None
+    meta = dict(doc.crawl_meta or {})
+    meta['phase'] = 'queued'
+    doc.crawl_meta = meta
+    db.commit()
+    dispatch(tasks, doc.id)
+    return doc_data(doc)
+
+
+@app.get('/api/v1/bots/{bot_id}/products')
+def list_bot_products(bot_id: str, q: str = '', limit: int = 100, db: DBSession = Depends(get_db), user=Depends(current_user)):
+    owned_bot(db, bot_id, user)
+    limit = max(1, min(250, limit))
+    query = db.query(CatalogProduct).filter_by(bot_id=bot_id)
+    if q.strip():
+        needle = '%' + q.strip().replace('%', r'\%').replace('_', r'\_') + '%'
+        query = query.filter(CatalogProduct.title.ilike(needle) | CatalogProduct.category.ilike(needle) | CatalogProduct.description.ilike(needle))
+    total = query.count()
+    rows = query.order_by(CatalogProduct.updated_at.desc(), CatalogProduct.title.asc()).limit(limit).all()
+    limits = get_user_plan_limits(db, user)
+    return {
+        'total': total,
+        'limit': int(limits.get('catalog_products') if limits.get('catalog_products') is not None else 10),
+        'items': [
+            {
+                'id': p.id,
+                'document_id': p.document_id,
+                'external_id': p.external_id,
+                'title': p.title,
+                'price': p.price,
+                'currency': p.currency,
+                'availability': p.availability,
+                'category': p.category,
+                'variants': p.variants or [],
+                'image_url': p.image_url,
+                'product_url': p.product_url,
+                'description': p.description,
+                'source_platform': p.source_platform,
+                'updated_at': p.updated_at,
+            }
+            for p in rows
+        ],
+    }
+
+
+@app.post('/api/v1/bots/{bot_id}/products/import', status_code=201)
+def import_bot_products(bot_id: str, body: ProductImportInput, tasks: BackgroundTasks, db: DBSession = Depends(get_db), user=Depends(current_user)):
+    import csv, io
+    bot = owned_bot(db, bot_id, user)
+    rate_limit(db, f'docs:{user.id}', 20, 60)
+    check_document_quota(db, user, bot_id=bot_id)
+    limits = get_user_plan_limits(db, user)
+    max_products = max(0, int(limits.get('catalog_products') if limits.get('catalog_products') is not None else 10))
+    if max_products <= 0:
+        raise HTTPException(403, 'Your current plan does not include product catalog mapping. Upgrade to map products.')
+
+    raw = body.content.strip()
+    fmt = (body.format or 'auto').lower()
+    if fmt == 'auto':
+        fmt = 'json' if raw.startswith(('[', '{')) else 'csv'
+
+    parsed_items: list[dict] = []
+    if fmt == 'json':
+        try:
+            loaded = json.loads(raw)
+        except ValueError as exc:
+            raise HTTPException(422, 'Enter valid JSON (an array of products or {"products": [...]}).') from exc
+        rows = loaded.get('products') if isinstance(loaded, dict) else loaded
+        if not isinstance(rows, list):
+            raise HTTPException(422, 'JSON feed must be a list of products or contain a "products" array.')
+        for row in rows[:max_products]:
+            if not isinstance(row, dict):
+                continue
+            title = str(row.get('title') or row.get('name') or '').strip()[:160]
+            if not title:
+                continue
+            parsed_items.append({
+                'external_id': str(row.get('id') or row.get('sku') or '')[:80],
+                'title': title,
+                'price': str(row.get('price') or '')[:32],
+                'currency': str(row.get('currency') or '')[:10].upper(),
+                'availability': str(row.get('availability') or ('InStock' if row.get('in_stock', True) else 'OutOfStock'))[:32],
+                'category': str(row.get('category') or row.get('product_type') or '')[:80],
+                'variants': row.get('variants') if isinstance(row.get('variants'), list) else [],
+                'image_url': str(row.get('image_url') or row.get('image') or '')[:500],
+                'product_url': str(row.get('product_url') or row.get('url') or '')[:500],
+                'description': str(row.get('description') or '')[:500],
+                'source_platform': 'feed_json',
+            })
+    else:
+        reader = csv.DictReader(io.StringIO(raw))
+        for row in reader:
+            if len(parsed_items) >= max_products:
+                break
+            lowered = {str(k or '').strip().lower(): str(v or '').strip() for k, v in row.items()}
+            title = (lowered.get('title') or lowered.get('name') or lowered.get('product_name') or '')[:160]
+            if not title:
+                continue
+            parsed_items.append({
+                'external_id': (lowered.get('id') or lowered.get('sku') or '')[:80],
+                'title': title,
+                'price': (lowered.get('price') or '')[:32],
+                'currency': (lowered.get('currency') or '')[:10].upper(),
+                'availability': (lowered.get('availability') or 'InStock')[:32],
+                'category': (lowered.get('category') or lowered.get('type') or '')[:80],
+                'variants': [],
+                'image_url': (lowered.get('image_url') or lowered.get('image') or '')[:500],
+                'product_url': (lowered.get('product_url') or lowered.get('url') or lowered.get('link') or '')[:500],
+                'description': (lowered.get('description') or '')[:500],
+                'source_platform': 'feed_csv',
+            })
+
+    if not parsed_items:
+        raise HTTPException(422, 'No valid products found. Include at least a title/name column or field.')
+
+    from .crawler import format_rich_products_catalog_text
+    catalog_text = format_rich_products_catalog_text(parsed_items)
+    doc = Document(
+        bot_id=bot_id,
+        name=body.name.strip(),
+        content=catalog_text,
+        source_type='text',
+        source_uri='',
+        crawl_meta={'map_products': True, 'platform': parsed_items[0]['source_platform'], 'products_mapped': len(parsed_items), 'product_limit': max_products},
+    )
+    db.add(doc)
+    db.flush()
+    for item in parsed_items:
+        db.add(CatalogProduct(
+            bot_id=bot.id,
+            document_id=doc.id,
+            external_id=item['external_id'],
+            title=item['title'],
+            price=item['price'],
+            currency=item['currency'],
+            availability=item['availability'],
+            category=item['category'],
+            variants=item['variants'],
+            image_url=item['image_url'],
+            product_url=item['product_url'],
+            description=item['description'],
+            source_platform=item['source_platform'],
+            created_at=now(),
+            updated_at=now(),
+        ))
+    db.commit()
+    dispatch(tasks, doc.id)
+    return {'document': doc_data(doc), 'products_imported': len(parsed_items), 'limit': max_products}
 
 @app.post('/api/v1/bots/{bot_id}/documents/upload', status_code=202)
 async def upload_document(bot_id: str, tasks: BackgroundTasks, file: UploadFile = File(...), db: DBSession = Depends(get_db), user=Depends(current_user)):
@@ -580,29 +834,38 @@ def request_base_url(request: Request) -> str:
         return 'https://' + base[len('http://'):]
     return base
 
-def sync_published_widget_logo(bot, logo_ref: str):
+def sync_published_widget_logo(bot, logo_ref: str, *, launcher_icon: str | None = None, launcher_icon_image: str | None = None):
     if bot.published and isinstance(bot.published_config, dict):
         pub_cfg = dict(bot.published_config)
         pub_widget = dict(pub_cfg.get('widget_config') or {})
         pub_widget['logo'] = logo_ref
+        if launcher_icon is not None:
+            pub_widget['launcher_icon'] = launcher_icon
+        if launcher_icon_image is not None:
+            pub_widget['launcher_icon_image'] = launcher_icon_image
         pub_cfg['widget_config'] = pub_widget
         bot.published_config = pub_cfg
 
-@app.post('/api/v1/bots/{bot_id}/widget/logo')
-async def upload_widget_logo(bot_id: str, request: Request, file: UploadFile = File(...), db: DBSession = Depends(get_db), user=Depends(current_user)):
-    bot = owned_bot(db, bot_id, user)
-    rate_limit(db, f'widget_logo_upload:{user.id}', 20, 60)
-    if not os.getenv('S3_BUCKET'): raise HTTPException(503, 'Configure S3_BUCKET to upload agent logos.')
+
+async def _read_validated_widget_image(file: UploadFile) -> tuple[str, bytes, str]:
     raw = await file.read(5 * 1024 * 1024 + 1)
     extension = Path(file.filename or '').suffix.lower()
     kind = LOGO_TYPES.get(extension)
     if len(raw) > 5 * 1024 * 1024 or not kind or not kind[1](raw):
         raise HTTPException(422, 'Choose a PNG, JPG, WEBP, or GIF image under 5 MB.')
+    return extension.lstrip('.'), raw, kind[0]
+
+
+@app.post('/api/v1/bots/{bot_id}/widget/logo')
+async def upload_widget_logo(bot_id: str, request: Request, file: UploadFile = File(...), db: DBSession = Depends(get_db), user=Depends(current_user)):
+    bot = owned_bot(db, bot_id, user)
+    rate_limit(db, f'widget_logo_upload:{user.id}', 20, 60)
+    ext, raw, content_type = await _read_validated_widget_image(file)
     try:
-        logo_ref = await asyncio.to_thread(store_widget_logo, bot.id, extension.lstrip('.'), raw, kind[0])
+        logo_ref = await asyncio.to_thread(store_widget_logo, bot.id, ext, raw, content_type)
     except Exception:
         logging.getLogger('agentforge').exception('Agent logo upload failed for %s', bot.id)
-        raise HTTPException(502, 'Logo upload failed. Check the S3 connection and try again.')
+        raise HTTPException(502, 'Logo upload failed. Check storage settings and try again.')
     bot.widget_config = dict(bot.widget_config or {}) | {'logo': logo_ref}
     sync_published_widget_logo(bot, logo_ref)
     db.commit()
@@ -610,12 +873,37 @@ async def upload_widget_logo(bot_id: str, request: Request, file: UploadFile = F
     logo_url = request_base_url(request) + f'/api/v1/bots/{bot.id}/widget/logo?v={version}'
     return {'logo': logo_ref, 'logo_url': logo_url}
 
+
+@app.post('/api/v1/bots/{bot_id}/widget/launcher-icon')
+async def upload_widget_launcher_icon(bot_id: str, request: Request, file: UploadFile = File(...), db: DBSession = Depends(get_db), user=Depends(current_user)):
+    bot = owned_bot(db, bot_id, user)
+    rate_limit(db, f'widget_logo_upload:{user.id}', 20, 60)
+    ext, raw, content_type = await _read_validated_widget_image(file)
+    try:
+        icon_ref = await asyncio.to_thread(store_widget_launcher_icon, bot.id, ext, raw, content_type)
+    except Exception:
+        logging.getLogger('agentforge').exception('Launcher icon upload failed for %s', bot.id)
+        raise HTTPException(502, 'Launcher icon upload failed. Check storage settings and try again.')
+    current = dict(bot.widget_config or {})
+    bot.widget_config = current | {'launcher_icon': 'custom', 'launcher_icon_image': icon_ref}
+    sync_published_widget_logo(
+        bot,
+        str(current.get('logo', '')),
+        launcher_icon='custom',
+        launcher_icon_image=icon_ref,
+    )
+    db.commit()
+    version = widget_logo_version(icon_ref)
+    icon_url = request_base_url(request) + f'/api/v1/bots/{bot.id}/widget/launcher-icon?v={version}'
+    return {'launcher_icon': 'custom', 'launcher_icon_image': icon_ref, 'launcher_icon_url': icon_url}
+
 @app.delete('/api/v1/bots/{bot_id}/documents/{doc_id}')
 def delete_document(bot_id: str, doc_id: str, db: DBSession = Depends(get_db), user=Depends(current_user)):
     owned_bot(db, bot_id, user)
     doc = db.query(Document).filter_by(id=doc_id, bot_id=bot_id).first()
     if not doc: raise HTTPException(404, 'Document not found.')
     deleted_name=doc.name
+    db.query(CatalogProduct).filter_by(document_id=doc_id).delete(synchronize_session=False)
     db.query(Chunk).filter_by(document_id=doc_id).delete()
     db.delete(doc)
     db.flush()
@@ -657,6 +945,11 @@ def widget_config(key: str, request: Request, response: Response, db: DBSession 
     if not bot: raise HTTPException(404, 'This agent is not published.')
     return {'name': public_agent_config(bot)['name'], 'chat_url': PUBLIC_WEB_URL + '/chat/' + bot.slug, 'widget_config': public_widget_config(bot, request, db)}
 
+@app.get('/api/v1/languages')
+def list_supported_languages():
+    return {'languages': SUPPORTED_LANGUAGES}
+
+
 @app.get('/api/v1/public/site-settings')
 def public_site_settings(request: Request, response: Response, db: DBSession = Depends(get_db)):
     rate_limit(db, f'public_asset:{client_ip(request)}', 180, 60)
@@ -695,10 +988,19 @@ def public_widget_config(bot, request, db):
     config = dict(public_agent_config(bot).get('widget_config') or {})
     theme, _template = resolve_agent_theme(db, config)
     config['chat_theme'] = theme
+    owner = db.get(User, bot.user_id)
+    ml_allowed = bool(owner and user_has_feature(db, owner, 'multilingual', free_expired=free_trial_expired(owner)))
+    lang_cfg = normalize_language_config(config.get('language_config'))
+    lang_cfg['enabled'] = bool(lang_cfg['enabled'] and ml_allowed)
+    config['language_config'] = lang_cfg
     logo = str(config.get('logo', ''))
-    if logo.startswith('s3://'):
+    if logo.startswith(('s3://', 'local://')):
         version = widget_logo_version(logo)
         config['logo'] = request_base_url(request) + f'/api/v1/public/bots/{bot.public_key}/logo?v={version}'
+    launcher_img = str(config.get('launcher_icon_image', ''))
+    if launcher_img.startswith(('s3://', 'local://')):
+        version = widget_logo_version(launcher_img)
+        config['launcher_icon_image'] = request_base_url(request) + f'/api/v1/public/bots/{bot.public_key}/launcher-icon?v={version}'
     return config
 
 def public_agent_config(bot):
@@ -711,21 +1013,37 @@ def public_agent_logo(key: str, request: Request, db: DBSession = Depends(get_db
     if not bot: raise HTTPException(404, 'Agent not found.')
     return agent_logo_response(bot, published=True, has_version=bool(request.query_params.get('v')))
 
+@app.get('/api/v1/public/bots/{key}/launcher-icon')
+def public_agent_launcher_icon(key: str, request: Request, db: DBSession = Depends(get_db)):
+    rate_limit(db, f'public_asset:{client_ip(request)}', 180, 60)
+    bot = db.query(Bot).filter_by(public_key=key, published=1).first()
+    if not bot: raise HTTPException(404, 'Agent not found.')
+    return agent_logo_response(bot, published=True, has_version=bool(request.query_params.get('v')), field='launcher_icon_image', folder='launchers')
+
 @app.get('/api/v1/bots/{bot_id}/widget/logo')
 def owner_agent_logo(bot_id: str, request: Request, db: DBSession = Depends(get_db), user=Depends(current_user)):
     return agent_logo_response(owned_bot(db, bot_id, user), has_version=bool(request.query_params.get('v')))
 
-def agent_logo_response(bot, published=False, has_version=False):
+@app.get('/api/v1/bots/{bot_id}/widget/launcher-icon')
+def owner_agent_launcher_icon(bot_id: str, request: Request, db: DBSession = Depends(get_db), user=Depends(current_user)):
+    return agent_logo_response(owned_bot(db, bot_id, user), has_version=bool(request.query_params.get('v')), field='launcher_icon_image', folder='launchers')
+
+def agent_logo_response(bot, published=False, has_version=False, field='logo', folder='logos'):
     source = public_agent_config(bot) if published else bot_snapshot(bot)
-    logo = str((source.get('widget_config') or {}).get('logo', ''))
-    expected_prefix = f"s3://{os.getenv('S3_BUCKET', '')}/agent-assets/{bot.id}/logos/"
-    if not os.getenv('S3_BUCKET') or not logo.startswith(expected_prefix): raise HTTPException(404, 'Logo not found.')
+    asset_ref = str((source.get('widget_config') or {}).get(field, ''))
+    s3_prefix = f"s3://{os.getenv('S3_BUCKET', '')}/agent-assets/{bot.id}/{folder}/"
+    local_prefix = f"local://agent-assets/{bot.id}/{folder}/"
+    is_s3 = bool(os.getenv('S3_BUCKET') and asset_ref.startswith(s3_prefix))
+    is_local = asset_ref.startswith(local_prefix)
+    if not (is_s3 or is_local):
+        raise HTTPException(404, 'Image not found.')
+    reader = read_widget_logo if field == 'logo' else read_widget_launcher_icon
     try:
-        content, content_type = read_widget_logo(logo)
+        content, content_type = reader(asset_ref)
     except Exception:
-        logging.getLogger('agentforge').exception('Agent logo could not be loaded for %s', bot.id)
-        raise HTTPException(502, 'Logo storage is unavailable.')
-    if content_type not in {kind[0] for kind in LOGO_TYPES.values()}: raise HTTPException(404, 'Logo not found.')
+        logging.getLogger('agentforge').exception('Agent asset (%s) could not be loaded for %s', field, bot.id)
+        raise HTTPException(502, 'Asset storage is unavailable.')
+    if content_type not in {kind[0] for kind in LOGO_TYPES.values()}: raise HTTPException(404, 'Image not found.')
     cache_control = (('public' if published else 'private') + ', max-age=3600') if has_version else 'no-cache, must-revalidate'
     return Response(content, media_type=content_type, headers={'Cache-Control': cache_control, 'X-Content-Type-Options': 'nosniff'})
 
@@ -793,8 +1111,17 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
     db.commit()
     record_bot_log(db,bot.id,'chat',conversation.id,{'event_type':'message_received','severity':'info','title':'Visitor message received','details':{'message_length':len(body.message),'workflow_enabled':bool(db.query(Workflow).filter_by(bot_id=bot.id,enabled=1).first())}})
     start = time.perf_counter()
+    multilingual_allowed = user_has_feature(db, user, 'multilingual', free_expired=free_trial_expired(user))
+    ml_ctx = await analyze_multilingual_turn(
+        body.message,
+        (runtime.get('widget_config') or {}).get('language_config'),
+        feature_allowed=multilingual_allowed,
+        preferred_language=body.preferred_language,
+        history=history,
+        bot_name=runtime.get('name', bot.name),
+    )
     blocked, block_reason = await moderate_input(body.message)
-    identity_answer = None if blocked else agent_identity_answer(bot, body.message, runtime)
+    identity_answer = None if blocked else agent_identity_answer(bot, body.message, runtime, ml_ctx=ml_ctx)
     raw_ctx = body.page_context if isinstance(body.page_context, dict) else {}
     ctx_page = str(raw_ctx.get('page') or '').strip()[:200]
     ctx_plan = str(raw_ctx.get('plan') or '').strip()[:80]
@@ -811,10 +1138,13 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
             if ctx_plan: variables['user_plan'] = ctx_plan
             if ctx_note: variables['page_note'] = ctx_note
             state = {**state, 'variables': variables}
-        workflow_result=await run_graph(workflow.published_graph,body.message,state,lambda q:knowledge_answer(db,bot,q),api_log=lambda event:record_api_log(db,bot.id,'chat',conversation.id,event),activity_log=lambda event:record_bot_log(db,bot.id,'chat',conversation.id,event))
+        workflow_input = ml_ctx['english_query'] if (ml_ctx.get('enabled') and ml_ctx.get('english_query')) else body.message
+        workflow_result=await run_graph(workflow.published_graph,workflow_input,state,lambda q:knowledge_answer(db,bot,q),api_log=lambda event:record_api_log(db,bot.id,'chat',conversation.id,event),activity_log=lambda event:record_bot_log(db,bot.id,'chat',conversation.id,event))
         conversation.workflow_state=workflow_result['state']|{'version':workflow.version}
         db.commit()
-    try: hits = [] if blocked or workflow_result or identity_answer else await retrieve_bot_context(db, bot.id, body.message, runtime['threshold'])
+    retrieval_query = ml_ctx['search_queries'][0] if (ml_ctx.get('enabled') and ml_ctx.get('search_queries')) else body.message
+    extra_queries = ml_ctx['search_queries'][1:] if ml_ctx.get('enabled') else None
+    try: hits = [] if blocked or workflow_result or identity_answer else await retrieve_bot_context(db, bot.id, retrieval_query, runtime['threshold'], extra_queries=extra_queries)
     except (httpx.HTTPError, ValueError) as error:
         record_bot_log(db,bot.id,'chat',conversation.id,{'event_type':'error','severity':'error','title':'Knowledge retrieval failed','details':{'error_type':type(error).__name__}})
         raise HTTPException(502, 'Retrieval provider is unavailable. Please try again.')
@@ -852,6 +1182,7 @@ async def chat(key: str, body: ChatInput, request: Request, db: DBSession = Depe
         free_trial_expired_fn=free_trial_expired,
         record_flags=True,
         export_langfuse=True,
+        ml_ctx=ml_ctx,
     )
 
 import httpx
@@ -896,6 +1227,8 @@ def visitor_conversations(bot_id: str, visitor_key: str, db: DBSession = Depends
 @app.get('/api/v1/bots/{bot_id}/analytics/summary')
 def analytics(bot_id: str, db: DBSession = Depends(get_db), user=Depends(current_user)):
     owned_bot(db, bot_id, user)
+    if not user_has_feature(db, user, 'analytics'):
+        raise HTTPException(403, 'Analytics is not enabled on your current custom plan.')
     messages = db.query(Message).filter_by(bot_id=bot_id, role='assistant').all()
     n = len(messages)
     days = {}
@@ -932,13 +1265,20 @@ def usage(db: DBSession = Depends(get_db), user=Depends(current_user)):
     selected_provider = get_payment_provider(db)
     user_has_subscription = bool(user.plan != 'free' and ((user.billing_provider == 'stripe' and user.stripe_customer_id and user.subscription_id) or (user.billing_provider == 'razorpay' and user.razorpay_subscription_id)))
     billing_provider = ('razorpay' if user.razorpay_subscription_id else 'stripe') if (user.razorpay_subscription_id or user.subscription_id) else selected_provider
-    from .billing import _public_plans
-    limits = get_plan_limits(db, user.plan)
+    from .billing import _public_plans, serialize_custom_plan_request
+    limits = get_user_plan_limits(db, user)
     expired_free = free_trial_expired(user)
     free_eligible = not expired_free
     if expired_free:
         limits = {'bots': 1, 'documents': get_plan_limits(db, 'free')['documents'], 'tokens': 0} if int(user.topup_tokens or 0) > 0 else {'bots': 0, 'documents': 0, 'tokens': 0}
-    return {'plan': user.plan, 'display_plan': user.plan if free_eligible else 'none', 'limits': limits, 'plans': _public_plans(db, selected_provider), 'allowed_integrations': user_allowed_integrations(db, user, free_expired=expired_free), 'integration_catalog': INTEGRATION_CATALOG, 'bots': db.query(Bot).filter_by(user_id=user.id).count(), 'documents': db.query(Document).join(Bot).filter(Bot.user_id == user.id).count(), 'messages': db.query(Message).join(Bot).filter(Bot.user_id == user.id, Message.role == 'user', Message.created_at.startswith(month)).count(), 'billing_configured': payment_provider_status(db)[selected_provider]['configured'], 'has_subscription': user_has_subscription, 'has_pending_subscription': bool(user.razorpay_subscription_id or user.subscription_id), 'payment_provider': billing_provider, 'checkout_provider': selected_provider, 'subscription_tokens': 0 if expired_free else user.subscription_tokens, 'topup_tokens': user.topup_tokens, 'free_started_at': user.free_started_at}
+    custom_plan = serialize_custom_plan(get_custom_plan_for_user(db, user.id))
+    latest_custom_request = (
+        db.query(CustomPlanRequest)
+        .filter(or_(CustomPlanRequest.user_id == user.id, func.lower(CustomPlanRequest.email) == user.email.lower()))
+        .order_by(CustomPlanRequest.updated_at.desc())
+        .first()
+    )
+    return {'plan': user.plan, 'plan_name': (custom_plan['name'] if user.plan == 'custom' and custom_plan else user.plan.title()), 'display_plan': user.plan if free_eligible else 'none', 'limits': limits, 'plans': _public_plans(db, selected_provider), 'custom_plan': custom_plan, 'custom_request': serialize_custom_plan_request(latest_custom_request) if latest_custom_request else None, 'allowed_integrations': user_allowed_integrations(db, user, free_expired=expired_free), 'integration_catalog': INTEGRATION_CATALOG, 'allowed_features': user_allowed_features(db, user, free_expired=expired_free), 'feature_catalog': FEATURE_CATALOG, 'bots': db.query(Bot).filter_by(user_id=user.id).count(), 'documents': db.query(Document).join(Bot).filter(Bot.user_id == user.id).count(), 'messages': db.query(Message).join(Bot).filter(Bot.user_id == user.id, Message.role == 'user', Message.created_at.startswith(month)).count(), 'billing_configured': payment_provider_status(db)[selected_provider]['configured'], 'razorpay_configured': payment_provider_status(db)['razorpay']['configured'], 'has_subscription': user_has_subscription, 'has_pending_subscription': bool(user.razorpay_subscription_id or user.subscription_id), 'payment_provider': billing_provider, 'checkout_provider': selected_provider, 'subscription_tokens': 0 if expired_free else user.subscription_tokens, 'topup_tokens': user.topup_tokens, 'free_started_at': user.free_started_at}
 
 @app.get('/api/v1/account/token-usage')
 def token_usage(db: DBSession = Depends(get_db), user=Depends(current_user)):
@@ -952,6 +1292,8 @@ def keys(db: DBSession = Depends(get_db), user=Depends(current_user)):
 @app.post('/api/v1/account/keys', status_code=201)
 def create_key(body: KeyInput, db: DBSession = Depends(get_db), user=Depends(current_user)):
     rate_limit(db, f'create_key:{user.id}', 10, 300)
+    if not user_has_feature(db, user, 'api_keys'):
+        raise HTTPException(403, 'Developer API keys are not enabled on your current custom plan.')
     if db.query(ApiKey).filter_by(user_id=user.id).count() >= 10: raise HTTPException(403, 'Maximum of 10 API keys allowed.')
     token = 'af_' + secrets.token_urlsafe(32)
     key = ApiKey(user_id=user.id, name=body.name, key_hash=digest(token), prefix=token[:10])

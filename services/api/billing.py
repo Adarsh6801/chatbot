@@ -3,25 +3,177 @@ import hashlib
 import hmac
 import json
 import os
+import re
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .config import PUBLIC_WEB_URL
-from .database import User, WebhookEvent, Payment, BillingAttempt, AppSetting, TokenUsage, get_db, now, uid
+from .database import User, WebhookEvent, Payment, BillingAttempt, AppSetting, TokenUsage, CustomPlan, CustomPlanRequest, get_db, now, uid
 from .payment_settings import get_payment_provider, payment_provider_status
-from .plan_catalog import INTEGRATION_CATALOG, get_plan, get_plan_catalog, provider_plan_slug, get_plan_limits
-from .security import current_user
-from .slack import notify_subscription_event
+from .plan_catalog import (
+    FEATURE_CATALOG,
+    INTEGRATION_CATALOG,
+    get_custom_plan_for_user,
+    get_plan,
+    get_plan_catalog,
+    get_plan_limits,
+    get_user_plan_limits,
+    normalize_plan_features,
+    normalize_plan_integrations,
+    provider_plan_slug,
+    serialize_custom_plan,
+)
+from .security import client_ip, current_user, optional_current_user, rate_limit
+from .slack import notify_custom_plan_request, notify_subscription_event
 
 router = APIRouter(prefix="/api/v1", tags=["billing"])
 
 @router.get('/billing/plans')
 def available_plans(db: Session = Depends(get_db)):
     provider = get_payment_provider(db)
-    return {'provider': provider, 'plans': _public_plans(db, provider), 'integration_catalog': INTEGRATION_CATALOG}
+    return {'provider': provider, 'plans': _public_plans(db, provider), 'integration_catalog': INTEGRATION_CATALOG, 'feature_catalog': FEATURE_CATALOG}
+
+
+_EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+_PHONE_CLEAN_RE = re.compile(r'[^0-9+\-() ]')
+
+
+def serialize_custom_plan_request(req: CustomPlanRequest, user: User | None = None, custom_plan: CustomPlan | None = None) -> dict:
+    data = {
+        'id': req.id,
+        'user_id': req.user_id,
+        'name': req.name,
+        'email': req.email,
+        'phone': req.phone,
+        'company': req.company or '',
+        'message': req.message or '',
+        'desired_bots': req.desired_bots,
+        'desired_documents': req.desired_documents,
+        'desired_tokens': req.desired_tokens,
+        'desired_integrations': normalize_plan_integrations(req.desired_integrations, 'custom') if isinstance(req.desired_integrations, list) else [],
+        'desired_features': normalize_plan_features(req.desired_features, 'custom') if isinstance(req.desired_features, list) else [],
+        'source': req.source or 'plans_page',
+        'status': req.status,
+        'admin_unread': bool(req.admin_unread),
+        'admin_notes': req.admin_notes or '',
+        'custom_plan_id': req.custom_plan_id,
+        'created_at': req.created_at,
+        'updated_at': req.updated_at,
+    }
+    if user is not None:
+        data['has_account'] = True
+        data['user_plan'] = user.plan
+        data['user_has_subscription'] = bool(user.subscription_id or user.razorpay_subscription_id)
+    elif req.user_id:
+        data['has_account'] = True
+    else:
+        data['has_account'] = False
+    if custom_plan is not None:
+        data['custom_plan'] = serialize_custom_plan(custom_plan)
+    return data
+
+
+class CustomPlanRequestInput(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    email: str = Field(min_length=3, max_length=160)
+    phone: str = Field(min_length=6, max_length=30)
+    company: str = Field(default='', max_length=120)
+    message: str = Field(default='', max_length=4000)
+    desired_bots: int | None = Field(default=None, ge=1, le=100000)
+    desired_documents: int | None = Field(default=None, ge=1, le=1000000)
+    desired_tokens: int | None = Field(default=None, ge=1000, le=100000000000)
+    desired_integrations: list[str] = Field(default_factory=list)
+    desired_features: list[str] = Field(default_factory=list)
+    source: str = Field(default='plans_page', max_length=40)
+
+    @field_validator('name')
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError('Full name is required.')
+        return cleaned
+
+    @field_validator('email')
+    @classmethod
+    def clean_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not _EMAIL_RE.match(cleaned):
+            raise ValueError('Enter a valid email address.')
+        return cleaned
+
+    @field_validator('phone')
+    @classmethod
+    def clean_phone(cls, value: str) -> str:
+        cleaned = _PHONE_CLEAN_RE.sub('', value).strip()
+        digits = sum(ch.isdigit() for ch in cleaned)
+        if digits < 7 or digits > 15:
+            raise ValueError('Enter a valid phone number (7–15 digits).')
+        return cleaned
+
+
+@router.post('/custom-plan-requests', status_code=201)
+def create_custom_plan_request(
+    body: CustomPlanRequestInput,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(optional_current_user),
+):
+    rate_limit(db, f"custom_plan_req:{user.id if user else client_ip(request)}", 12, 600)
+    linked_user = user or db.query(User).filter(func.lower(User.email) == body.email).first()
+    req = CustomPlanRequest(
+        user_id=linked_user.id if linked_user else None,
+        name=body.name,
+        email=body.email,
+        phone=body.phone,
+        company=body.company.strip(),
+        message=body.message.strip(),
+        desired_bots=body.desired_bots,
+        desired_documents=body.desired_documents,
+        desired_tokens=body.desired_tokens,
+        desired_integrations=normalize_plan_integrations(body.desired_integrations, 'custom'),
+        desired_features=normalize_plan_features(body.desired_features, 'custom'),
+        source=(body.source or 'plans_page').strip()[:40],
+        status='pending',
+        admin_unread=1,
+        created_at=now(),
+        updated_at=now(),
+    )
+    db.add(req)
+    db.commit()
+    notify_custom_plan_request(
+        request_id=req.id,
+        name=req.name,
+        email=req.email,
+        phone=req.phone,
+        company=req.company,
+        message=req.message,
+        source=req.source,
+    )
+    return {'ok': True, 'request': serialize_custom_plan_request(req, user=linked_user)}
+
+
+@router.get('/billing/custom-plan')
+def my_custom_plan(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    cp = get_custom_plan_for_user(db, user.id)
+    requests = (
+        db.query(CustomPlanRequest)
+        .filter((CustomPlanRequest.user_id == user.id) | (func.lower(CustomPlanRequest.email) == user.email.lower()))
+        .order_by(CustomPlanRequest.created_at.desc())
+        .limit(10)
+        .all()
+    )
+    return {
+        'custom_plan': serialize_custom_plan(cp),
+        'requests': [serialize_custom_plan_request(item, user=user) for item in requests],
+        'integration_catalog': INTEGRATION_CATALOG,
+        'feature_catalog': FEATURE_CATALOG,
+        'razorpay_configured': payment_provider_status(db)['razorpay']['configured'],
+    }
 
 def _public_plans(db, provider=None):
     provider = provider or get_payment_provider(db)
@@ -31,10 +183,12 @@ def _public_plans(db, provider=None):
     return items
 
 def _public_plan(plan, provider=None):
-    fields = ('slug','name','active','bots','documents','messages','tokens','integrations','stripe_amount','stripe_currency','razorpay_amount','razorpay_currency')
+    fields = ('slug','name','active','bots','documents','messages','tokens','crawl_pages','catalog_products','integrations','features','stripe_amount','stripe_currency','razorpay_amount','razorpay_currency')
     result = {key: plan.get(key) for key in fields}
     if result.get('integrations') is None:
         result['integrations'] = []
+    if result.get('features') is None:
+        result['features'] = []
     if provider:
         provider_key = 'stripe_price_id' if provider == 'stripe' else 'razorpay_plan_id'
         result['checkout_available'] = plan.get('slug') == 'free' or bool(plan.get(provider_key) or os.getenv(f"{'STRIPE' if provider == 'stripe' else 'RAZORPAY'}_{plan.get('slug','').upper()}_{'PRICE_ID' if provider == 'stripe' else 'PLAN_ID'}"))
@@ -178,17 +332,26 @@ def _razorpay_total_count(plan) -> int:
     return max(1, (30 // count) if interval == 'year' else (120 // count))
 
 
-def _razorpay_checkout(body: CheckoutInput, db: Session, user: User, plan):
+def _razorpay_create_subscription(db: Session, user: User, plan_slug: str, plan_id: str, plan_meta: dict, replaces_sub_id: str | None = None):
     key_id, secret = os.getenv("RAZORPAY_KEY_ID"), os.getenv("RAZORPAY_KEY_SECRET")
-    plan_id = plan.get('razorpay_plan_id') or os.getenv(f"RAZORPAY_{body.plan.upper()}_PLAN_ID")
     if not (key_id and secret and plan_id):
         raise HTTPException(503, "Razorpay billing is not configured.")
+    notes = {"user_id": user.id, "plan": plan_slug}
+    if plan_meta.get('id'):
+        notes["custom_plan_id"] = str(plan_meta['id'])
+    if replaces_sub_id:
+        notes["replaces_subscription_id"] = str(replaces_sub_id)
     try:
         response = httpx.post(
             "https://api.razorpay.com/v1/subscriptions",
             auth=(key_id, secret),
-            json={"plan_id": plan_id, "total_count": _razorpay_total_count(plan), "quantity": 1, "customer_notify": True,
-                  "notes": {"user_id": user.id, "plan": body.plan}},
+            json={
+                "plan_id": plan_id,
+                "total_count": _razorpay_total_count(plan_meta),
+                "quantity": 1,
+                "customer_notify": True,
+                "notes": notes,
+            },
             timeout=15,
         )
     except httpx.HTTPError as exc:
@@ -201,7 +364,7 @@ def _razorpay_checkout(body: CheckoutInput, db: Session, user: User, plan):
             reason = str(err.get('description') or err.get('reason') or '').strip()
         except ValueError:
             pass
-        logging.getLogger('agentforge').warning('Razorpay subscription creation failed (%s) for plan %s (%s): %s', response.status_code, body.plan, plan_id, reason or response.text[:300])
+        logging.getLogger('agentforge').warning('Razorpay subscription creation failed (%s) for plan %s (%s): %s', response.status_code, plan_slug, plan_id, reason or response.text[:300])
         detail = f"Razorpay rejected the subscription setup: {reason}" if reason else "Razorpay rejected the subscription setup. Check the configured plan IDs and account mode."
         raise HTTPException(502, detail)
     result = response.json()
@@ -209,16 +372,73 @@ def _razorpay_checkout(body: CheckoutInput, db: Session, user: User, plan):
         raise HTTPException(502, "Razorpay returned an incomplete subscription response.")
     user.razorpay_subscription_id = result["id"]
     user.billing_provider = "razorpay"
-    db.add(BillingAttempt(user_id=user.id,provider='razorpay',provider_reference=result['id'],plan=body.plan,status='pending',checkout_url=result['short_url'],created_at=now(),updated_at=now()))
-    db.add(Payment(id='razorpay:subscription:'+result['id'],user_id=user.id,provider='razorpay',status='pending',plan=body.plan,kind='subscription',created_at=now()))
+    amount_minor = round(float(plan_meta.get('razorpay_amount') or plan_meta.get('amount') or 0) * 100) or None
+    currency = plan_meta.get('razorpay_currency') or plan_meta.get('currency') or 'INR'
+    db.add(BillingAttempt(user_id=user.id, provider='razorpay', provider_reference=result['id'], plan=plan_slug, status='pending', checkout_url=result['short_url'], amount=amount_minor, currency=currency, created_at=now(), updated_at=now()))
+    db.add(Payment(id='razorpay:subscription:' + result['id'], user_id=user.id, provider='razorpay', status='pending', plan=plan_slug, kind='subscription', amount=amount_minor, currency=currency, created_at=now()))
     db.commit()
-    return {"url": result["short_url"],"provider":"razorpay","status":"created","subscription_id":result['id']}
+    return {"url": result["short_url"], "provider": "razorpay", "status": "created", "subscription_id": result['id']}
+
+
+def _razorpay_checkout(body: CheckoutInput, db: Session, user: User, plan):
+    plan_id = plan.get('razorpay_plan_id') or os.getenv(f"RAZORPAY_{body.plan.upper()}_PLAN_ID")
+    return _razorpay_create_subscription(db, user, body.plan, plan_id, plan)
+
+
+def _mark_custom_plan_active(db: Session, user: User, cp: CustomPlan | None):
+    if not cp:
+        return
+    cp.status = 'active'
+    cp.updated_at = now()
+    db.query(CustomPlanRequest).filter(
+        ((CustomPlanRequest.custom_plan_id == cp.id) | (CustomPlanRequest.user_id == user.id)),
+        CustomPlanRequest.status.in_(['pending', 'configured']),
+    ).update({CustomPlanRequest.status: 'active', CustomPlanRequest.custom_plan_id: cp.id, CustomPlanRequest.updated_at: now()}, synchronize_session=False)
+
+
+def _cancel_replaced_razorpay_subscription(old_sub_id: str | None, current_sub_id: str | None):
+    if not old_sub_id or old_sub_id == current_sub_id:
+        return
+    key_id, secret = os.getenv("RAZORPAY_KEY_ID"), os.getenv("RAZORPAY_KEY_SECRET")
+    if not (key_id and secret):
+        return
+    try:
+        httpx.post(
+            f"https://api.razorpay.com/v1/subscriptions/{old_sub_id}/cancel",
+            auth=(key_id, secret),
+            json={"cancel_at_cycle_end": False},
+            timeout=10,
+        )
+    except Exception:
+        pass
 
 
 @router.post("/billing/checkout")
 def checkout(body: CheckoutInput, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    selected_plan = get_plan(db, body.plan)
-    if not selected_plan or body.plan == 'free': raise HTTPException(422, 'Choose an active paid plan.')
+    is_custom = body.plan == 'custom'
+    if is_custom:
+        cp = get_custom_plan_for_user(db, user.id)
+        if not cp or cp.status == 'disabled' or not cp.razorpay_plan_id:
+            raise HTTPException(404, 'No customized Razorpay plan is configured for your account yet. Contact admin to request one.')
+        selected_plan = {
+            'id': cp.id,
+            'slug': 'custom',
+            'name': cp.name,
+            'bots': cp.bots,
+            'documents': cp.documents,
+            'tokens': cp.tokens,
+            'razorpay_plan_id': cp.razorpay_plan_id,
+            'razorpay_interval': cp.interval,
+            'razorpay_interval_count': cp.interval_count,
+            'razorpay_amount': cp.amount,
+            'razorpay_currency': cp.currency,
+        }
+    else:
+        cp = None
+        selected_plan = get_plan(db, body.plan)
+        if not selected_plan or body.plan == 'free':
+            raise HTTPException(422, 'Choose an active paid plan.')
+
     if user.razorpay_subscription_id:
         current = billing_status(BillingStatusInput(), db, user)
         if user.razorpay_subscription_id:
@@ -230,46 +450,64 @@ def checkout(body: CheckoutInput, db: Session = Depends(get_db), user: User = De
                     if payment: payment.status='pending'
                     db.commit()
                     return {'url':current['url'],'provider':'razorpay','status':'created','subscription_id':user.razorpay_subscription_id,'reused':True}
-                if not current.get('url'):
-                    raise HTTPException(409,'The pending Razorpay checkout has no retry link. Refresh status or contact support.')
-                raise HTTPException(409,'A Razorpay checkout for a different plan is still pending. Finish it or wait for it to expire before choosing another plan.')
-            if current.get("status") not in ("active", "authenticated"):
-                raise HTTPException(409, f"Razorpay reports this subscription as '{current.get('status', 'unknown')}'. Complete authorization or wait for the provider to update it, then check again.")
-            if user.plan == body.plan:
-                return {"already_active": True, "plan": user.plan, "provider": "razorpay"}
-            key_id, secret = os.getenv("RAZORPAY_KEY_ID"), os.getenv("RAZORPAY_KEY_SECRET")
-            plan_id = selected_plan.get('razorpay_plan_id') or os.getenv(f"RAZORPAY_{body.plan.upper()}_PLAN_ID")
-            if not (key_id and secret and plan_id):
-                raise HTTPException(503, "Razorpay billing is not configured for the requested plan.")
-            try:
-                response = httpx.patch(
-                    f"https://api.razorpay.com/v1/subscriptions/{user.razorpay_subscription_id}",
-                    auth=(key_id, secret), json={"plan_id": plan_id, "schedule_change_at": "now", "customer_notify": True}, timeout=15,
-                )
-            except httpx.HTTPError as exc:
-                raise HTTPException(502, "Razorpay could not update the subscription. Please try again.") from exc
-            if response.status_code >= 400:
-                raise HTTPException(409, "Razorpay could not change this subscription with its current payment method. The existing subscription is unchanged.")
-            updated = response.json()
-            if updated.get("status") == "active" and updated.get("plan_id") == plan_id:
-                prev_plan = user.plan
-                user.plan = body.plan
-                user.subscription_tokens = int(selected_plan['tokens'])
-                user.billing_provider = "razorpay"
-                db.commit()
-                if prev_plan != body.plan:
-                    notify_subscription_event(
-                        event_kind="Subscription Updated",
-                        user_id=user.id,
-                        user_name=user.name,
-                        user_email=user.email,
-                        plan=body.plan,
-                        provider="Razorpay",
+                if not is_custom:
+                    if not current.get('url'):
+                        raise HTTPException(409,'The pending Razorpay checkout has no retry link. Refresh status or contact support.')
+                    raise HTTPException(409,'A Razorpay checkout for a different plan is still pending. Finish it or wait for it to expire before choosing another plan.')
+            elif current.get("status") not in ("active", "authenticated"):
+                if not is_custom:
+                    raise HTTPException(409, f"Razorpay reports this subscription as '{current.get('status', 'unknown')}'. Complete authorization or wait for the provider to update it, then check again.")
+            else:
+                if user.plan == body.plan and (not is_custom or current.get('plan_id') == cp.razorpay_plan_id):
+                    return {"already_active": True, "plan": user.plan, "provider": "razorpay"}
+                key_id, secret = os.getenv("RAZORPAY_KEY_ID"), os.getenv("RAZORPAY_KEY_SECRET")
+                plan_id = selected_plan.get('razorpay_plan_id') or os.getenv(f"RAZORPAY_{body.plan.upper()}_PLAN_ID")
+                if not (key_id and secret and plan_id):
+                    raise HTTPException(503, "Razorpay billing is not configured for the requested plan.")
+                old_sub_id = user.razorpay_subscription_id
+                try:
+                    response = httpx.patch(
+                        f"https://api.razorpay.com/v1/subscriptions/{old_sub_id}",
+                        auth=(key_id, secret), json={"plan_id": plan_id, "schedule_change_at": "now", "customer_notify": True}, timeout=15,
                     )
-                return {"already_active": True, "plan": body.plan, "provider": "razorpay"}
-            return {"url": updated.get("short_url"), "provider": "razorpay", "status": updated.get("status", "pending")}
+                except httpx.HTTPError as exc:
+                    if is_custom:
+                        return _razorpay_create_subscription(db, user, 'custom', plan_id, selected_plan, replaces_sub_id=old_sub_id)
+                    raise HTTPException(502, "Razorpay could not update the subscription. Please try again.") from exc
+                if response.status_code >= 400:
+                    if is_custom:
+                        # UPI/eMandate subscriptions in Razorpay often reject in-place PATCH when plan amounts change; create a replacement subscription and cancel the old one on activation.
+                        return _razorpay_create_subscription(db, user, 'custom', plan_id, selected_plan, replaces_sub_id=old_sub_id)
+                    raise HTTPException(409, "Razorpay could not change this subscription with its current payment method. The existing subscription is unchanged.")
+                updated = response.json()
+                if updated.get("status") == "active" and updated.get("plan_id") == plan_id:
+                    prev_plan = user.plan
+                    user.plan = body.plan
+                    user.subscription_tokens = int(selected_plan['tokens'])
+                    user.billing_provider = "razorpay"
+                    if is_custom:
+                        _mark_custom_plan_active(db, user, cp)
+                    db.commit()
+                    if prev_plan != body.plan or is_custom:
+                        notify_subscription_event(
+                            event_kind="Subscription Updated",
+                            user_id=user.id,
+                            user_name=user.name,
+                            user_email=user.email,
+                            plan=body.plan,
+                            provider="Razorpay",
+                        )
+                    return {"already_active": True, "plan": body.plan, "provider": "razorpay"}
+                return {"url": updated.get("short_url"), "provider": "razorpay", "status": updated.get("status", "pending")}
     provider = get_payment_provider(db)
     status = payment_provider_status(db)
+
+    if is_custom:
+        if user.plan != "free" and user.billing_provider == "stripe" and user.subscription_id and user.stripe_customer_id:
+            raise HTTPException(409, "Cancel your active Stripe subscription before subscribing to a customized Razorpay plan.")
+        if not status["razorpay"]["configured"]:
+            raise HTTPException(503, "Razorpay billing is not configured. Ask the administrator to finish Razorpay setup.")
+        return _razorpay_checkout(body, db, user, selected_plan)
 
     if user.plan != "free":
         if user.billing_provider == "stripe" and user.subscription_id and user.stripe_customer_id:
@@ -453,6 +691,9 @@ def billing_status(body: BillingStatusInput, db: Session = Depends(get_db), user
             plan_id = subscription.get("plan_id")
             plan = provider_plan_slug(db, 'razorpay', plan_id)
             notes = subscription.get("notes") or {}
+            cp = get_custom_plan_for_user(db, user.id)
+            if not plan and cp and cp.status != 'disabled' and (cp.razorpay_plan_id == plan_id or notes.get('plan') == 'custom'):
+                plan = 'custom'
             plan = plan or (notes.get("plan") if get_plan(db, notes.get('plan')) else None)
             if plan:
                 prev_plan = user.plan
@@ -464,10 +705,12 @@ def billing_status(body: BillingStatusInput, db: Session = Depends(get_db), user
                 legacy_plan_change = not attempt and user.plan != plan
                 user.plan = plan
                 if first_success or new_paid_cycle or legacy_plan_change:
-                    user.subscription_tokens = int(get_plan_limits(db, plan)['tokens'])
+                    user.subscription_tokens = int(get_user_plan_limits(db, user)['tokens'])
                 user.billing_provider = "razorpay"
                 user.subscription_id = None
                 user.stripe_customer_id = None
+                if plan == 'custom':
+                    _mark_custom_plan_active(db, user, cp)
                 if attempt:
                     attempt.status='succeeded'
                     attempt.paid_count=max(attempt.paid_count, provider_paid_count)
@@ -477,6 +720,8 @@ def billing_status(body: BillingStatusInput, db: Session = Depends(get_db), user
                 if not payment: db.add(Payment(id='razorpay:subscription:'+str(subscription.get('id') or user.razorpay_subscription_id),user_id=user.id,provider='razorpay',status='paid',plan=plan,kind='subscription',created_at=now()))
                 else: payment.status='paid';payment.plan=plan
                 db.commit()
+                if notes.get('replaces_subscription_id'):
+                    _cancel_replaced_razorpay_subscription(notes.get('replaces_subscription_id'), subscription.get('id'))
                 if prev_plan != plan or (first_success and not was_paid and prev_plan == 'free'):
                     notify_subscription_event(
                         event_kind="Subscription Activated" if prev_plan == "free" else "Subscription Updated",
@@ -505,6 +750,10 @@ def billing_status(body: BillingStatusInput, db: Session = Depends(get_db), user
             if payment: payment.status='failed' if status in ('halted','expired') else 'cancelled'
             user.plan = "free"
             user.razorpay_subscription_id = None
+            cp = get_custom_plan_for_user(db, user.id)
+            if cp and cp.status == 'active':
+                cp.status = 'ready'
+                cp.updated_at = now()
             db.commit()
             if prev_plan != "free":
                 notify_subscription_event(
@@ -519,8 +768,9 @@ def billing_status(body: BillingStatusInput, db: Session = Depends(get_db), user
             if attempt.status != 'abandoned': attempt.status='pending';attempt.updated_at=now()
             db.commit()
         notes=subscription.get('notes') or {}
-        resolved_plan=provider_plan_slug(db,'razorpay',subscription.get('plan_id')) or (notes.get('plan') if get_plan(db,notes.get('plan')) else None)
-        return {"status": status, "payment_status": attempt.status if attempt else ('pending' if status=='created' else status), "plan": user.plan if user.plan!='free' else (resolved_plan or 'free'), "provider": "razorpay", "reconciled": reconciled, "url":subscription.get('short_url') or (attempt.checkout_url if attempt else None)}
+        cp = get_custom_plan_for_user(db, user.id)
+        resolved_plan=provider_plan_slug(db,'razorpay',subscription.get('plan_id')) or ('custom' if (cp and cp.status != 'disabled' and (cp.razorpay_plan_id == subscription.get('plan_id') or notes.get('plan') == 'custom')) else None) or (notes.get('plan') if get_plan(db,notes.get('plan')) else None)
+        return {"status": status, "payment_status": attempt.status if attempt else ('pending' if status=='created' else status), "plan": user.plan if user.plan!='free' else (resolved_plan or 'free'), "plan_id": subscription.get('plan_id'), "provider": "razorpay", "reconciled": reconciled, "url":subscription.get('short_url') or (attempt.checkout_url if attempt else None)}
     return {"status": "active" if user.plan != "free" else "pending", "plan": user.plan, "provider": user.billing_provider}
 
 
@@ -786,13 +1036,20 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
         # Notes are attached when the subscription is created, so existing subscriptions
         # remain mappable even if an operator later rotates a Razorpay plan ID.
         notes = subscription.get("notes") or {}
+        cp = get_custom_plan_for_user(db, target.id)
+        if not tier and cp and cp.status != 'disabled' and (cp.razorpay_plan_id == plan_id or notes.get('plan') == 'custom'):
+            tier = 'custom'
         tier = tier or (notes.get("plan") if get_plan(db, notes.get('plan')) else None)
         if kind in ("subscription.activated", "subscription.charged", "subscription.resumed") and tier:
             target.plan = tier
-            target.subscription_tokens = int(get_plan_limits(db, tier)['tokens'])
+            target.subscription_tokens = int(get_user_plan_limits(db, target)['tokens'])
             target.billing_provider = "razorpay"
             target.subscription_id = None
             target.stripe_customer_id = None
+            if tier == 'custom':
+                _mark_custom_plan_active(db, target, cp)
+            if notes.get('replaces_subscription_id'):
+                _cancel_replaced_razorpay_subscription(notes.get('replaces_subscription_id'), sub_id)
             if prev_plan != tier:
                 pending_notice = {
                     "event_kind": "Subscription Activated" if prev_plan == "free" else "Subscription Updated",
@@ -804,6 +1061,9 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
                 }
         elif kind in ("subscription.cancelled", "subscription.completed", "subscription.halted", "subscription.paused"):
             target.plan = "free"
+            if cp and cp.status == 'active':
+                cp.status = 'ready'
+                cp.updated_at = now()
             if prev_plan != "free":
                 pending_notice = {
                     "event_kind": "Subscription Halted" if kind == "subscription.halted" else "Subscription Cancelled",
